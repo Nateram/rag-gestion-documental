@@ -1,0 +1,38 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.pyc
+
+# --- Entornos virtuales ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Configuración local ---
+.env
+.env.local
+
+# --- Almacenamiento del RAG ---
+storage/
+*.sqlite3
+*.sqlite
+
+# --- IDEs ---
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- macOS / Windows ---
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log
+logs/
