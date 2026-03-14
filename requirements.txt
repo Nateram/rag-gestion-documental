@@ -1,0 +1,35 @@
+# ============================================================
+# Sistema RAG empresarial - Dependencias Python
+# ============================================================
+# Tanto el LLM como el modelo de embeddings se sirven por Ollama
+# en local. Esto evita las dependencias pesadas de PyTorch y
+# transformers, que se reservan solo si se quiere experimentar
+# con embeddings de HuggingFace.
+
+# --- Framework RAG ---
+llama-index>=0.11.0
+llama-index-vector-stores-chroma>=0.3.0
+llama-index-embeddings-ollama>=0.3.0
+llama-index-llms-ollama>=0.3.0
+llama-index-readers-file>=0.2.0
+
+# --- Vector database ---
+chromadb>=0.5.0
+
+# --- Extraccion de PDFs ---
+pymupdf>=1.24.0
+
+# --- Backend web ---
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.5.0
+python-multipart>=0.0.9       # Subida de PDFs (UploadFile)
+
+# --- Cliente Ollama / HTTP ---
+ollama>=0.3.0
+httpx>=0.27.0
+
+# --- Utilidades ---
+python-dotenv>=1.0.0
+tqdm>=4.66.0
+reportlab>=4.0.0
