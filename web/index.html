@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Asistente Corporativo - RAG</title>
+<style>
+:root{
+  --bg:#f5f7fa;--panel:#fff;--border:#e1e5eb;--text:#1f2933;--muted:#5b6b7c;
+  --primary:#0096cc;--primary-dark:#007ba8;--user-bg:#0096cc;--user-text:#fff;
+  --assistant-bg:#f0f3f7;--assistant-text:#1f2933;--source-bg:#fafbfd;
+  --error:#c93131;--tag-bg:#eaf6fb;--tag-text:#007ba8;--session:#a55cff;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+.app{display:flex;flex-direction:column;height:100vh;max-width:1100px;margin:0 auto;background:var(--panel);box-shadow:0 0 20px rgba(0,0,0,0.05)}
+header{padding:11px 22px;border-bottom:1px solid var(--border);background:var(--panel);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header h1{margin:0;font-size:17px;font-weight:600;color:var(--primary)}
+header .subtitle{font-size:12px;color:var(--muted);margin-top:2px}
+.controls{display:flex;align-items:center;gap:8px;font-size:12px;flex-wrap:wrap}
+.control-group{display:flex;align-items:center;gap:5px}
+.control-group label{color:var(--muted);font-weight:500}
+input[type=range]{width:80px;cursor:pointer}
+#topkValue{display:inline-block;min-width:18px;font-weight:600;color:var(--primary)}
+input[type=checkbox]{accent-color:var(--primary);cursor:pointer}
+button.btn-secondary{padding:5px 11px;background:#fff;color:var(--primary);border:1px solid var(--primary);border-radius:7px;cursor:pointer;font-size:12px;font-weight:500;transition:.15s}
+button.btn-secondary:hover{background:#eaf6fb}
+button.btn-secondary:disabled{opacity:.5;cursor:not-allowed}
+.status{font-size:11px;padding:3px 9px;border-radius:11px;background:#eaf6fb;color:var(--primary-dark);white-space:nowrap}
+.status.error{background:#fbebeb;color:var(--error)}
+
+/* Barra de tecnicas IA */
+.advanced{background:#fafbfd;border-bottom:1px solid var(--border);padding:8px 22px;font-size:12px;display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.advanced label{display:flex;align-items:center;gap:5px;color:var(--muted);cursor:help;position:relative}
+.advanced label:hover{color:var(--text)}
+/* Tooltip custom: aparece al pasar el raton */
+.tip{position:relative;display:inline-flex;align-items:center;gap:5px}
+.tip[data-tip]:hover::after{
+  content:attr(data-tip);
+  position:absolute;top:calc(100% + 6px);left:0;z-index:50;
+  background:#1f2933;color:#fff;padding:7px 11px;border-radius:7px;
+  font-size:11.5px;line-height:1.45;white-space:normal;width:max-content;max-width:320px;
+  box-shadow:0 4px 14px rgba(0,0,0,0.18);
+  font-style:normal;font-weight:400;
+}
+.tip[data-tip]:hover::before{
+  content:'';position:absolute;top:100%;left:14px;z-index:51;
+  border:6px solid transparent;border-bottom-color:#1f2933;
+}
+
+/* Panel de documentos */
+#docs-panel{display:none;background:#fafbfd;border-bottom:1px solid var(--border);padding:14px 22px;max-height:280px;overflow-y:auto;font-size:12px}
+#docs-panel.open{display:block}
+#docs-panel h3{margin:0 0 8px;font-size:13px;color:var(--text)}
+#docs-panel .cat-row{display:inline-block;background:#fff;border:1px solid var(--border);border-radius:11px;padding:3px 9px;margin:0 5px 5px 0;font-size:11px}
+#docs-panel ul{margin:6px 0 0;padding-left:0;list-style:none;color:var(--muted)}
+#docs-panel li{margin-bottom:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#docs-panel li a.doc-link{color:var(--primary);text-decoration:none}
+#docs-panel li a.doc-link:hover{text-decoration:underline}
+#docs-panel li .doc-meta{color:var(--muted);font-size:11px}
+#docs-panel li button.btn-sum{padding:1px 8px;font-size:11px;background:#fff;color:var(--primary);border:1px solid var(--primary);border-radius:6px;cursor:pointer}
+#docs-panel li button.btn-sum:hover{background:#eaf6fb}
+.badge-session{background:var(--session);color:#fff;padding:1px 7px;border-radius:9px;font-size:10px;font-weight:600}
+
+/* Panel de uploads de sesion */
+#uploads-panel{display:none;background:#faf6ff;border-bottom:1px solid #e6d9ff;padding:12px 22px;font-size:12px}
+#uploads-panel.open{display:block}
+#uploads-panel h3{margin:0 0 8px;font-size:13px;color:var(--text)}
+#uploads-panel .upload-bar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:10px}
+#uploads-panel .upload-bar button{cursor:pointer}
+#uploads-panel .file-input{display:none}
+.dropzone{border:2px dashed #c9b4f0;border-radius:10px;padding:14px;text-align:center;color:#7c4dd1;cursor:pointer;transition:.15s}
+.dropzone:hover,.dropzone.dragover{background:#f4ecff;border-color:var(--session)}
+#uploads-list{margin:0;padding-left:0;list-style:none;color:var(--muted)}
+#uploads-list li{margin-bottom:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.upload-info{font-size:11px;color:var(--muted)}
+
+/* Mensajes del chat */
+#messages{flex:1;overflow-y:auto;padding:18px 22px;display:flex;flex-direction:column;gap:14px}
+.message{display:flex;flex-direction:column;max-width:90%}
+.message.user{align-self:flex-end;align-items:flex-end}
+.message.assistant{align-self:flex-start;align-items:flex-start}
+.message.assistant.full{align-self:stretch;max-width:100%}
+.bubble{padding:11px 15px;border-radius:13px;line-height:1.5;word-wrap:break-word}
+.bubble ul,.bubble ol{margin:6px 0 6px 22px;padding:0}
+.bubble li{margin:2px 0}
+.bubble strong{font-weight:600}
+.bubble em{font-style:italic}
+.bubble br + br{display:block;content:'';margin-top:4px}
+.message.user .bubble{background:var(--user-bg);color:var(--user-text);border-bottom-right-radius:3px}
+.message.assistant .bubble{background:var(--assistant-bg);color:var(--assistant-text);border-bottom-left-radius:3px}
+.meta-tag{font-size:10.5px;color:var(--muted);margin-top:3px;font-style:italic;display:flex;gap:6px;flex-wrap:wrap}
+.tech-chip{background:var(--tag-bg);color:var(--tag-text);padding:1px 7px;border-radius:9px;font-size:10px;font-style:normal;font-weight:500}
+.cache-chip{background:#fff4cf;color:#8a6d00;padding:1px 7px;border-radius:9px;font-size:10px;font-style:normal;font-weight:500}
+.sources{margin-top:9px;font-size:11.5px;background:var(--source-bg);border:1px solid var(--border);border-radius:9px;padding:9px 11px;color:var(--muted);width:100%}
+.sources h4{margin:0 0 5px;font-size:11px;color:var(--text);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.sources ol{margin:0;padding-left:17px}
+.sources li{margin-bottom:5px}
+.src-file{color:var(--primary);font-weight:600;text-decoration:none;cursor:pointer}
+.src-file:hover{text-decoration:underline}
+.src-page{color:var(--muted)}
+.src-snippet{display:block;margin-top:2px;font-style:italic;color:var(--muted)}
+.typing{font-style:italic;color:var(--muted);font-size:12px}
+.typing::after{content:'';animation:dots 1.2s steps(4,end) infinite}
+@keyframes dots{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}100%{content:''}}
+
+/* Visor de PDF generado dentro del chat */
+.pdf-inline{margin-top:8px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#fff;width:100%}
+.pdf-inline-head{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:#f5f7fa;border-bottom:1px solid var(--border);font-size:12px;flex-wrap:wrap;gap:6px}
+.pdf-inline-head .pdf-title{font-weight:600;color:var(--text)}
+.pdf-inline-head a.pdf-action{color:var(--primary);text-decoration:none;font-size:12px;font-weight:500;padding:3px 8px;border:1px solid var(--primary);border-radius:6px}
+.pdf-inline-head a.pdf-action:hover{background:#eaf6fb}
+.pdf-inline iframe{display:block;border:0;width:100%;height:560px;background:#222}
+
+/* Composer */
+form#composer{padding:13px 22px;border-top:1px solid var(--border);display:flex;gap:9px;background:var(--panel)}
+#question{flex:1;padding:11px 13px;border:1px solid var(--border);border-radius:9px;font-size:14px;font-family:inherit;resize:none;outline:none;transition:.15s}
+#question:focus{border-color:var(--primary)}
+button.btn-send{padding:0 20px;background:var(--primary);color:#fff;border:none;border-radius:9px;cursor:pointer;font-size:14px;font-weight:600;transition:.15s}
+button.btn-send:hover:not(:disabled){background:var(--primary-dark)}
+button.btn-send:disabled{background:#b6c2d0;cursor:not-allowed}
+
+.empty-state{text-align:center;color:var(--muted);padding:36px 20px}
+.empty-state h2{color:var(--text);margin-bottom:6px}
+.examples{margin-top:18px;display:flex;flex-wrap:wrap;gap:7px;justify-content:center}
+.examples button{background:var(--assistant-bg);color:var(--text);font-weight:500;font-size:12px;padding:7px 13px;border:none;border-radius:9px;cursor:pointer}
+.examples button:hover{background:#dde4ec}
+
+/* Modal del visor PDF (al pulsar un documento de las fuentes) */
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:1000;align-items:center;justify-content:center;padding:20px}
+.modal-overlay.open{display:flex}
+.modal{background:#fff;border-radius:10px;width:100%;max-width:900px;height:90vh;display:flex;flex-direction:column;overflow:hidden}
+.modal-head{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:#f5f7fa}
+.modal-head .title{font-weight:600;color:var(--text);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modal-head button{background:transparent;border:none;font-size:22px;cursor:pointer;color:var(--muted)}
+.modal-head button:hover{color:var(--text)}
+.modal-body{flex:1;display:flex;background:#222}
+.modal-body iframe{border:0;width:100%;height:100%}
+
+/* Dialogo para generar PDF (in-page, no popup) */
+.gen-modal{background:#fff;border-radius:10px;width:100%;max-width:560px;padding:20px 22px}
+.gen-modal h3{margin:0 0 10px;font-size:16px;color:var(--text)}
+.gen-modal .gen-help{font-size:12px;color:var(--muted);margin-bottom:10px}
+.gen-modal textarea{width:100%;min-height:110px;padding:10px;border:1px solid var(--border);border-radius:7px;font-family:inherit;font-size:13px;resize:vertical}
+.gen-modal .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.gen-modal .actions button{padding:7px 14px;border-radius:7px;border:1px solid var(--border);background:#fff;cursor:pointer;font-size:13px}
+.gen-modal .actions button.primary{background:var(--primary);color:#fff;border-color:var(--primary);font-weight:600}
+.gen-modal .actions button.primary:hover{background:var(--primary-dark)}
+</style>
+</head>
+<body>
+<div class="app">
+
+<!-- Cabecera -->
+<header>
+  <div>
+    <h1>Asistente Corporativo</h1>
+    <div class="subtitle">Sistema RAG sobre la documentacion interna</div>
+  </div>
+  <div class="controls">
+    <div class="control-group"><label for="topk">Top-K:</label><input type="range" id="topk" min="3" max="30" value="10" step="1"><span id="topkValue">10</span></div>
+    <button id="btn-uploads" class="btn-secondary" type="button">Subir PDF</button>
+    <button id="btn-docs" class="btn-secondary" type="button">Documentos</button>
+    <span id="model-tag" class="status" title="Modelo activo">cargando modelo...</span>
+    <span id="status" class="status">Comprobando...</span>
+  </div>
+</header>
+
+<!-- Tecnicas IA con tooltips -->
+<div class="advanced">
+  <span style="color:var(--muted);font-weight:500">Tecnicas IA:</span>
+  <label class="tip" data-tip="Reescribe tu pregunta antes de buscar. El LLM reformula la consulta para hacerla mas precisa y aumentar la calidad de los resultados recuperados.">
+    <input type="checkbox" id="opt-rewrite"> Query Rewriting
+  </label>
+  <label class="tip" data-tip="HyDE (Hypothetical Document Embeddings): el LLM genera primero un parrafo hipotetico que responderia a la pregunta y se usa ese texto, no la pregunta original, como vector de busqueda. Mejora consultas vagas o de un solo termino.">
+    <input type="checkbox" id="opt-hyde"> HyDE
+  </label>
+  <label class="tip" data-tip="Guarda las respuestas ya generadas en memoria. Si haces la misma pregunta con los mismos parametros, la respuesta se devuelve al instante sin volver a invocar al LLM.">
+    <input type="checkbox" id="opt-cache" checked> Cache de respuestas
+  </label>
+  <button class="btn-secondary" id="btn-organigrama" type="button" style="margin-left:auto">Organigrama</button>
+  <button class="btn-secondary" id="btn-genpdf" type="button">Generar PDF</button>
+  <button class="btn-secondary" id="btn-clear-cache" type="button">Vaciar cache</button>
+</div>
+
+<!-- Panel: Subida de PDFs a la sesion -->
+<div id="uploads-panel">
+  <h3>PDFs subidos a la sesion <span id="uploads-count" class="upload-info"></span></h3>
+  <div class="upload-bar">
+    <input type="file" id="file-input" class="file-input" accept="application/pdf" multiple />
+    <button class="btn-secondary" id="btn-pick-file" type="button">Elegir PDFs</button>
+    <button class="btn-secondary" id="btn-clear-uploads" type="button">Vaciar subidas</button>
+    <span class="upload-info">Los PDFs subidos se borran al reiniciar el servidor.</span>
+  </div>
+  <div class="dropzone" id="dropzone">Arrastra aqui PDFs para anadirlos a la sesion (o pulsa "Elegir PDFs").</div>
+  <ul id="uploads-list" style="margin-top:10px"></ul>
+</div>
+
+<!-- Panel: Documentos indexados -->
+<div id="docs-panel">
+  <h3>Documentos indexados (<span id="doc-counts">cargando...</span>)</h3>
+  <div id="doc-cats"></div>
+  <ul id="doc-list"></ul>
+</div>
+
+<!-- Mensajes -->
+<div id="messages">
+  <div class="empty-state" id="empty">
+    <h2>Hola</h2>
+    <p>Pregunta lo que quieras sobre la documentacion de la empresa.<br>Cada respuesta incluye las fuentes en las que se basa. <strong>Pulsa sobre el nombre de un documento</strong> para verlo.</p>
+    <div class="examples">
+      <button data-q="Listame todos los empleados con su cargo y correo">Listar empleados</button>
+      <button data-q="Dame un resumen del proyecto de e-commerce">Proyecto e-commerce</button>
+      <button data-q="Cuales son las politicas de teletrabajo?">Politicas de teletrabajo</button>
+      <button data-q="Cuanto cobra Dwight Schrute segun su contrato?">Salario Dwight</button>
+    </div>
+  </div>
+</div>
+
+<!-- Composer -->
+<form id="composer" autocomplete="off">
+  <textarea id="question" rows="2" placeholder="Escribe tu pregunta y pulsa Enter..."></textarea>
+  <button type="submit" id="send" class="btn-send">Enviar</button>
+</form>
+
+</div><!-- /.app -->
+
+<!-- Modal del visor PDF (fuentes) -->
+<div class="modal-overlay" id="pdf-modal">
+  <div class="modal">
+    <div class="modal-head">
+      <span class="title" id="modal-title">PDF</span>
+      <button id="modal-close" type="button">x</button>
+    </div>
+    <div class="modal-body"><iframe id="pdf-frame" src=""></iframe></div>
+  </div>
+</div>
+
+<!-- Modal para generar PDF (in-page, no popup del navegador) -->
+<div class="modal-overlay" id="gen-modal">
+  <div class="gen-modal">
+    <h3>Generar PDF a partir de una instruccion</h3>
+    <div class="gen-help">El asistente buscara informacion relacionada en los PDFs indexados y redactara el documento.</div>
+    <textarea id="gen-instr" placeholder='Ej: "Propuesta de aumento salarial para Pam Beesly basada en su rendimiento"'></textarea>
+    <div class="actions">
+      <button type="button" id="gen-cancel">Cancelar</button>
+      <button type="button" id="gen-go" class="primary">Generar</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+// ====================================================================
+//  Referencias DOM
+// ====================================================================
+const messagesEl=document.getElementById('messages');
+const emptyEl=document.getElementById('empty');
+const formEl=document.getElementById('composer');
+const inputEl=document.getElementById('question');
+const sendBtn=document.getElementById('send');
+const statusEl=document.getElementById('status');
+const topkEl=document.getElementById('topk');
+const topkValueEl=document.getElementById('topkValue');
+const btnDocs=document.getElementById('btn-docs');
+const btnUploads=document.getElementById('btn-uploads');
+const docsPanel=document.getElementById('docs-panel');
+const uploadsPanel=document.getElementById('uploads-panel');
+const docCounts=document.getElementById('doc-counts');
+const docCats=document.getElementById('doc-cats');
+const docList=document.getElementById('doc-list');
+const optRewrite=document.getElementById('opt-rewrite');
+const optHyde=document.getElementById('opt-hyde');
+const optCache=document.getElementById('opt-cache');
+const btnClearCache=document.getElementById('btn-clear-cache');
+const btnGenPdf=document.getElementById('btn-genpdf');
+const pdfModal=document.getElementById('pdf-modal');
+const modalTitle=document.getElementById('modal-title');
+const pdfFrame=document.getElementById('pdf-frame');
+const modalClose=document.getElementById('modal-close');
+const fileInput=document.getElementById('file-input');
+const btnPickFile=document.getElementById('btn-pick-file');
+const btnClearUploads=document.getElementById('btn-clear-uploads');
+const dropzone=document.getElementById('dropzone');
+const uploadsList=document.getElementById('uploads-list');
+const uploadsCount=document.getElementById('uploads-count');
+const genModal=document.getElementById('gen-modal');
+const genInstr=document.getElementById('gen-instr');
+const genGo=document.getElementById('gen-go');
+const genCancel=document.getElementById('gen-cancel');
+
+const STORE={topK:'rag.selected_topk',rewrite:'rag.use_rewrite',hyde:'rag.use_hyde',cache:'rag.use_cache'};
+
+// ====================================================================
+//  Helpers
+// ====================================================================
+function pdfUrl(f){return '/api/pdf/'+f.split('/').map(encodeURIComponent).join('/');}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+// Renderiza markdown ligero (**negrita**, *cursiva*, lineas tipo "* item"
+// o "- item" como vinetas, "1. item" como lista numerada) preservando el
+// resto como texto plano. Pensado para las respuestas del LLM que aun
+// puedan contener marcado a pesar del prompt.
+function renderMarkdown(raw){
+  const lines=String(raw||'').split(/\r?\n/);
+  let html='',inUl=false,inOl=false;
+  const closeLists=()=>{if(inUl){html+='</ul>';inUl=false;} if(inOl){html+='</ol>';inOl=false;}};
+  const inline=t=>esc(t)
+    .replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g,'$1<em>$2</em>');
+  for(const ln of lines){
+    const t=ln.trimEnd();
+    let m;
+    if((m=t.match(/^\s*[*-]\s+(.*)/))){
+      if(inOl){html+='</ol>';inOl=false;}
+      if(!inUl){html+='<ul>';inUl=true;}
+      html+='<li>'+inline(m[1])+'</li>';
+    }else if((m=t.match(/^\s*\d+\.\s+(.*)/))){
+      if(inUl){html+='</ul>';inUl=false;}
+      if(!inOl){html+='<ol>';inOl=true;}
+      html+='<li>'+inline(m[1])+'</li>';
+    }else if(t===''){
+      closeLists();html+='<br>';
+    }else{
+      closeLists();html+=inline(t)+'<br>';
+    }
+  }
+  closeLists();
+  return html.replace(/<br>(<\/?[uo]l>)/g,'$1');
+}
+function openPdf(file){modalTitle.textContent=file;pdfFrame.src=pdfUrl(file);pdfModal.classList.add('open');}
+function closePdf(){pdfModal.classList.remove('open');pdfFrame.src='';}
+modalClose.addEventListener('click',closePdf);
+pdfModal.addEventListener('click',e=>{if(e.target===pdfModal)closePdf();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closePdf();closeGen();}});
+
+// ====================================================================
+//  Preferencias en localStorage
+// ====================================================================
+[['rewrite',optRewrite,STORE.rewrite],['hyde',optHyde,STORE.hyde],['cache',optCache,STORE.cache]]
+  .forEach(([_,el,key])=>{
+    const v=localStorage.getItem(key);
+    if(v!==null)el.checked=v==='1';
+    el.addEventListener('change',()=>localStorage.setItem(key,el.checked?'1':'0'));
+  });
+const savedTopK=localStorage.getItem(STORE.topK);
+if(savedTopK){topkEl.value=savedTopK;topkValueEl.textContent=savedTopK;}
+topkEl.addEventListener('input',()=>{topkValueEl.textContent=topkEl.value;localStorage.setItem(STORE.topK,topkEl.value);});
+
+// ====================================================================
+//  Health / Modelo activo
+// ====================================================================
+async function checkHealth(){
+  try{const r=await fetch('/api/health');const d=await r.json();
+    if(d.status==='ok'){statusEl.textContent='Conectado';statusEl.classList.remove('error');}
+    else{statusEl.textContent='Error: '+(d.detail||'?');statusEl.classList.add('error');}
+  }catch(e){statusEl.textContent='Sin conexion';statusEl.classList.add('error');}
+}
+async function showActiveModel(){
+  try{const r=await fetch('/api/models');const d=await r.json();
+    document.getElementById('model-tag').textContent='Modelo: '+d.default;
+  }catch(e){document.getElementById('model-tag').textContent='Modelo desconocido';}
+}
+
+// ====================================================================
+//  Cache
+// ====================================================================
+btnClearCache.addEventListener('click',async()=>{
+  try{const r=await fetch('/api/cache/clear',{method:'POST'});const d=await r.json();
+    alert('Cache vaciada. Tamano: '+d.size+'/'+d.maxsize);
+  }catch(e){alert('Error: '+e.message);}
+});
+
+// ====================================================================
+//  Panel Documentos indexados
+// ====================================================================
+btnDocs.addEventListener('click',async()=>{
+  docsPanel.classList.toggle('open');
+  if(docsPanel.classList.contains('open'))await loadDocs();
+});
+
+async function loadDocs(){
+  try{const r=await fetch('/api/documents');const d=await r.json();
+    docCounts.textContent=d.total_files+' ficheros / '+d.total_chunks+' chunks';
+    docCats.innerHTML='';
+    Object.entries(d.categorias).forEach(([k,v])=>{
+      const s=document.createElement('span');s.className='cat-row';s.textContent=k+' ('+v+')';docCats.appendChild(s);
+    });
+    docList.innerHTML='';
+    d.files.forEach(f=>{
+      const li=document.createElement('li');
+      const a=document.createElement('a');a.className='doc-link';a.textContent=f.file;a.href='#';
+      a.addEventListener('click',e=>{e.preventDefault();openPdf(f.file);});
+      const meta=document.createElement('span');meta.className='doc-meta';meta.textContent='('+f.chunks+' chunks)';
+      li.appendChild(a);li.appendChild(meta);
+      if(f.session){const b=document.createElement('span');b.className='badge-session';b.textContent='SESION';li.appendChild(b);}
+      const btn=document.createElement('button');btn.className='btn-sum';btn.type='button';btn.textContent='Resumir';
+      btn.addEventListener('click',()=>summarizeDoc(f.file));
+      li.appendChild(btn);
+      docList.appendChild(li);
+    });
+  }catch(e){docCounts.textContent='Error: '+e.message;}
+}
+
+async function summarizeDoc(file){
+  if(emptyEl)emptyEl.remove();
+  addMessage('user','Resume el documento '+file);
+  const typing=addMessage('assistant','Resumiendo',null,true);
+  try{
+    const r=await fetch('/api/summarize',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file,model:null})});
+    if(!r.ok){const e=await r.json().catch(()=>({detail:r.statusText}));throw new Error(e.detail||('HTTP '+r.status));}
+    const d=await r.json();typing.remove();
+    addMessage('assistant',d.summary,[{file:d.file,page:null,score:null,snippet:''}],false,'Resumen ('+d.chunks+' chunks) - Modelo: '+d.model);
+  }catch(e){typing.remove();addMessage('assistant','Error: '+e.message);}
+}
+
+// ====================================================================
+//  Panel Subida de PDFs (memoria de sesion)
+// ====================================================================
+btnUploads.addEventListener('click',async()=>{
+  uploadsPanel.classList.toggle('open');
+  if(uploadsPanel.classList.contains('open'))await refreshUploads();
+});
+
+btnPickFile.addEventListener('click',()=>fileInput.click());
+fileInput.addEventListener('change',async()=>{
+  for(const f of fileInput.files)await uploadFile(f);
+  fileInput.value='';
+});
+btnClearUploads.addEventListener('click',async()=>{
+  if(!confirm('Borrar TODOS los PDFs subidos en esta sesion?'))return;
+  try{const r=await fetch('/api/session-uploads',{method:'DELETE'});const d=await r.json();
+    alert('Borrados '+d.deleted_chunks+' chunks.');
+    await refreshUploads();
+    docList.innerHTML='';docCounts.textContent='cargando...';if(docsPanel.classList.contains('open'))await loadDocs();
+  }catch(e){alert('Error: '+e.message);}
+});
+
+// Drag & drop
+['dragenter','dragover'].forEach(ev=>dropzone.addEventListener(ev,e=>{e.preventDefault();dropzone.classList.add('dragover');}));
+['dragleave','drop'].forEach(ev=>dropzone.addEventListener(ev,e=>{e.preventDefault();dropzone.classList.remove('dragover');}));
+dropzone.addEventListener('drop',async e=>{
+  const files=Array.from(e.dataTransfer.files||[]).filter(f=>f.type==='application/pdf'||f.name.toLowerCase().endsWith('.pdf'));
+  for(const f of files)await uploadFile(f);
+});
+dropzone.addEventListener('click',()=>fileInput.click());
+
+async function uploadFile(file){
+  const li=document.createElement('li');
+  li.innerHTML='<span>'+esc(file.name)+'</span> <span class="upload-info">subiendo...</span>';
+  uploadsList.prepend(li);
+  try{
+    const fd=new FormData();fd.append('file',file);
+    const r=await fetch('/api/upload',{method:'POST',body:fd});
+    if(!r.ok){const e=await r.json().catch(()=>({detail:r.statusText}));throw new Error(e.detail||('HTTP '+r.status));}
+    const d=await r.json();
+    li.innerHTML='<span>'+esc(d.file)+'</span> <span class="upload-info">'+d.pages+' paginas - '+d.chunks+' chunks indexados</span>';
+    await refreshUploads();
+    if(docsPanel.classList.contains('open'))await loadDocs();
+  }catch(e){li.innerHTML='<span>'+esc(file.name)+'</span> <span class="upload-info" style="color:var(--error)">Error: '+esc(e.message)+'</span>';}
+}
+
+async function refreshUploads(){
+  try{const r=await fetch('/api/session-uploads');const d=await r.json();
+    uploadsList.innerHTML='';
+    if(!d.files.length){uploadsCount.textContent='(0)';
+      const li=document.createElement('li');li.className='upload-info';li.textContent='No hay PDFs subidos en esta sesion.';uploadsList.appendChild(li);return;
+    }
+    uploadsCount.textContent='('+d.files.length+')';
+    d.files.forEach(f=>{
+      const li=document.createElement('li');
+      const a=document.createElement('a');a.className='doc-link';a.href='#';a.textContent=f.file;
+      a.addEventListener('click',e=>{e.preventDefault();openPdf(f.file);});
+      const meta=document.createElement('span');meta.className='upload-info';meta.textContent='('+f.chunks+' chunks)';
+      const badge=document.createElement('span');badge.className='badge-session';badge.textContent='SESION';
+      li.appendChild(a);li.appendChild(meta);li.appendChild(badge);
+      uploadsList.appendChild(li);
+    });
+  }catch(e){uploadsCount.textContent='Error: '+e.message;}
+}
+
+// ====================================================================
+//  Mensajes
+// ====================================================================
+function addMessage(role,text,sources=null,isTyping=false,meta=null,techs=null,cached=false){
+  if(emptyEl&&emptyEl.parentNode)emptyEl.remove();
+  const wrap=document.createElement('div');wrap.className='message '+role;
+  const bubble=document.createElement('div');bubble.className='bubble'+(isTyping?' typing':'');
+  if(isTyping||role==='user'){bubble.textContent=text;}else{bubble.innerHTML=renderMarkdown(text);}
+  wrap.appendChild(bubble);
+  if(!isTyping&&(meta||techs||cached)){
+    const tag=document.createElement('div');tag.className='meta-tag';
+    if(meta){const sp=document.createElement('span');sp.textContent=meta;tag.appendChild(sp);}
+    if(techs&&techs.length){techs.forEach(t=>{const c=document.createElement('span');c.className='tech-chip';c.textContent=t;tag.appendChild(c);});}
+    if(cached){const c=document.createElement('span');c.className='cache-chip';c.textContent='cached';tag.appendChild(c);}
+    wrap.appendChild(tag);
+  }
+  if(sources&&sources.length>0){
+    const src=document.createElement('div');src.className='sources';src.innerHTML='<h4>Fuentes</h4><ol></ol>';
+    const ol=src.querySelector('ol');
+    sources.forEach(s=>{const li=document.createElement('li');
+      const a=document.createElement('a');a.className='src-file';a.href='#';a.textContent=s.file;
+      a.addEventListener('click',e=>{e.preventDefault();openPdf(s.file);});
+      const page=s.page?' - p. '+s.page:'';
+      const score=(s.score!=null)?' - score '+s.score:'';
+      const m=document.createElement('span');m.className='src-page';m.textContent=page+score;
+      li.appendChild(a);li.appendChild(m);
+      if(s.snippet){const sn=document.createElement('span');sn.className='src-snippet';sn.textContent='"'+s.snippet+'"';li.appendChild(sn);}
+      ol.appendChild(li);
+    });
+    wrap.appendChild(src);
+  }
+  messagesEl.appendChild(wrap);messagesEl.scrollTop=messagesEl.scrollHeight;return wrap;
+}
+
+function addInlinePdfMessage(title,blobUrl){
+  if(emptyEl&&emptyEl.parentNode)emptyEl.remove();
+  const wrap=document.createElement('div');wrap.className='message assistant full';
+  const bubble=document.createElement('div');bubble.className='bubble';bubble.textContent='PDF generado: '+title+'.pdf';wrap.appendChild(bubble);
+
+  const box=document.createElement('div');box.className='pdf-inline';
+  const head=document.createElement('div');head.className='pdf-inline-head';
+  const t=document.createElement('span');t.className='pdf-title';t.textContent=title+'.pdf';
+  const actions=document.createElement('span');
+  const aOpen=document.createElement('a');aOpen.className='pdf-action';aOpen.href=blobUrl;aOpen.target='_blank';aOpen.textContent='Abrir en pestana nueva';
+  const aDown=document.createElement('a');aDown.className='pdf-action';aDown.href=blobUrl;aDown.download=title+'.pdf';aDown.textContent='Descargar';aDown.style.marginLeft='6px';
+  actions.appendChild(aOpen);actions.appendChild(aDown);
+  head.appendChild(t);head.appendChild(actions);
+  const iframe=document.createElement('iframe');iframe.src=blobUrl;
+  box.appendChild(head);box.appendChild(iframe);
+  wrap.appendChild(box);
+  messagesEl.appendChild(wrap);messagesEl.scrollTop=messagesEl.scrollHeight;
+}
+
+// ====================================================================
+//  Chat
+// ====================================================================
+async function ask(q){
+  if(!q.trim())return;
+  addMessage('user',q);
+  inputEl.value='';sendBtn.disabled=true;inputEl.disabled=true;
+  const typing=addMessage('assistant','Pensando',null,true);
+  try{
+    const payload={
+      question:q,
+      top_k:parseInt(topkEl.value)||null,
+      use_hyde:optHyde.checked,
+      use_rewrite:optRewrite.checked,
+      use_cache:optCache.checked
+    };
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if(!r.ok){const e=await r.json().catch(()=>({detail:r.statusText}));throw new Error(e.detail||('HTTP '+r.status));}
+    const d=await r.json();typing.remove();
+    const meta='Modelo: '+d.model+' - Top-K: '+d.top_k+(d.rewritten_query?' - Reescrita: "'+d.rewritten_query+'"':'');
+    addMessage('assistant',d.answer||'(sin respuesta)',d.sources,false,meta,d.techniques,d.cached);
+  }catch(e){typing.remove();addMessage('assistant','Error: '+e.message);}
+  finally{sendBtn.disabled=false;inputEl.disabled=false;inputEl.focus();}
+}
+
+formEl.addEventListener('submit',e=>{e.preventDefault();ask(inputEl.value);});
+inputEl.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();formEl.requestSubmit();}});
+document.querySelectorAll('.examples button').forEach(b=>b.addEventListener('click',()=>ask(b.dataset.q)));
+
+// ====================================================================
+//  Generar PDF (in-page, sin popups del navegador)
+// ====================================================================
+function openGen(){genInstr.value='';genModal.classList.add('open');setTimeout(()=>genInstr.focus(),50);}
+function closeGen(){genModal.classList.remove('open');}
+btnGenPdf.addEventListener('click',openGen);
+genCancel.addEventListener('click',closeGen);
+genModal.addEventListener('click',e=>{if(e.target===genModal)closeGen();});
+
+let _generating=false;
+genGo.addEventListener('click',async()=>{
+  if(_generating)return;
+  const instr=(genInstr.value||'').trim();
+  if(instr.length<5){alert('Escribe al menos una frase describiendo el documento.');return;}
+  _generating=true;genGo.disabled=true;genGo.textContent='Generando...';
+  closeGen();
+  addMessage('user','Generar PDF: '+instr);
+  const typing=addMessage('assistant','Generando PDF',null,true);
+  try{
+    const r=await fetch('/api/generate-pdf',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({instruction:instr,model:null,top_k:12})
+    });
+    if(!r.ok){const e=await r.json().catch(()=>({detail:r.statusText}));throw new Error(e.detail||('HTTP '+r.status));}
+    const blob=await r.blob();
+    const title=r.headers.get('X-Generated-Title')||'documento';
+    const blobUrl=URL.createObjectURL(blob);
+    typing.remove();
+    addInlinePdfMessage(title,blobUrl);
+  }catch(e){typing.remove();addMessage('assistant','Error generando PDF: '+e.message);}
+  finally{_generating=false;genGo.disabled=false;genGo.textContent='Generar';}
+});
+
+// ====================================================================
+//  Organigrama (PDF generado a partir de los nombres de archivo)
+// ====================================================================
+const btnOrganigrama=document.getElementById('btn-organigrama');
+let _orgLoading=false;
+btnOrganigrama.addEventListener('click',async()=>{
+  if(_orgLoading)return;
+  _orgLoading=true;btnOrganigrama.disabled=true;btnOrganigrama.textContent='Generando...';
+  addMessage('user','Generar organigrama de la empresa');
+  const typing=addMessage('assistant','Generando organigrama',null,true);
+  try{
+    const r=await fetch('/api/organigrama');
+    if(!r.ok){const e=await r.json().catch(()=>({detail:r.statusText}));throw new Error(e.detail||('HTTP '+r.status));}
+    const blob=await r.blob();
+    const title=r.headers.get('X-Generated-Title')||'Organigrama';
+    const count=r.headers.get('X-Employee-Count')||'?';
+    const blobUrl=URL.createObjectURL(blob);
+    typing.remove();
+    addMessage('assistant','Organigrama generado con '+count+' empleados, extraidos de los CVs y contratos.');
+    addInlinePdfMessage(title,blobUrl);
+  }catch(e){typing.remove();addMessage('assistant','Error generando organigrama: '+e.message);}
+  finally{_orgLoading=false;btnOrganigrama.disabled=false;btnOrganigrama.textContent='Organigrama';}
+});
+
+// ====================================================================
+//  Boot
+// ====================================================================
+checkHealth();showActiveModel();
+inputEl.focus();
+</script>
+</body>
+</html>
