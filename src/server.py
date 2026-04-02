@@ -200,6 +200,39 @@ def documents() -> DocumentsResponse:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.get("/api/pdf/{rel_path:path}")
+def serve_pdf(rel_path: str) -> FileResponse:
+    """Sirve un PDF de DATA_DIR o de SESSION_UPLOADS_DIR (prefijo _session/)."""
+    rel_path = rel_path.replace("\\", "/").lstrip("/")
+
+    # PDFs subidos por el usuario: viven en SESSION_UPLOADS_DIR
+    if rel_path.startswith("_session/"):
+        name = rel_path[len("_session/"):]
+        full = (config.SESSION_UPLOADS_DIR / name).resolve()
+        try:
+            full.relative_to(config.SESSION_UPLOADS_DIR.resolve())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Ruta fuera de uploads")
+    else:
+        full = (config.DATA_DIR / rel_path).resolve()
+        try:
+            full.relative_to(config.DATA_DIR.resolve())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Ruta fuera de DATA_DIR")
+
+    if not full.exists() or not full.is_file():
+        raise HTTPException(status_code=404, detail=f"PDF no encontrado: {rel_path}")
+    if full.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="Solo se sirven PDFs")
+
+    return FileResponse(
+        str(full),
+        media_type="application/pdf",
+        filename=full.name,
+        headers={"Content-Disposition": f'inline; filename="{full.name}"'},
+    )
+
+
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(req: ChatRequest) -> ChatResponse:
     try:
