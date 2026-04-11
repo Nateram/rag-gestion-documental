@@ -1,0 +1,265 @@
+"""Servidor FastAPI del sistema RAG.
+
+Endpoints:
+    GET  /                       chat web
+    GET  /api/health             estado del motor
+    GET  /api/models             modelos Ollama disponibles
+    GET  /api/documents          lista de PDFs indexados
+    GET  /api/pdf/{path:path}    sirve el PDF original (visualizar en navegador)
+    POST /api/chat               consulta: model, top_k, hyde, rewrite, cache
+    POST /api/summarize          resume un documento
+    POST /api/cache/clear        vacia la cache de respuestas
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import config
+from .rag import RAGEngine, get_engine, list_ollama_models
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("server")
+
+
+# ----------------------------------------------------------------------
+# Modelos Pydantic
+# ----------------------------------------------------------------------
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    model: str | None = None
+    top_k: int | None = Field(default=None, ge=1, le=50)
+    use_hyde: bool = False
+    use_rewrite: bool = False
+    use_cache: bool = True
+
+
+class SourceModel(BaseModel):
+    file: str
+    page: int | None = None
+    score: float | None = None
+    snippet: str = ""
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    sources: list[SourceModel] = []
+    model: str = ""
+    top_k: int = 0
+    techniques: list[str] = []
+    rewritten_query: str = ""
+    cached: bool = False
+
+
+class ModelsResponse(BaseModel):
+    default: str
+    models: list[str]
+
+
+class DocumentInfo(BaseModel):
+    file: str
+    chunks: int
+
+
+class DocumentsResponse(BaseModel):
+    total_chunks: int
+    total_files: int
+    categorias: dict[str, int]
+    files: list[DocumentInfo]
+
+
+class SummarizeRequest(BaseModel):
+    file: str = Field(..., min_length=1, description="relative_path del documento")
+    model: str | None = None
+
+
+class SummarizeResponse(BaseModel):
+    file: str
+    summary: str
+    chunks: int
+    model: str = ""
+
+
+class GeneratePDFRequest(BaseModel):
+    instruction: str = Field(..., min_length=5,
+                              description="Descripcion del documento a generar")
+    model: str | None = None
+    top_k: int = Field(default=12, ge=1, le=30)
+
+
+# ----------------------------------------------------------------------
+# App
+# ----------------------------------------------------------------------
+app = FastAPI(
+    title="Sistema RAG Empresarial",
+    description="API y chat web para consultar la documentacion corporativa.",
+    version="1.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+if config.WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(config.WEB_DIR)), name="static")
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    print(config.describe())
+    # Limpiar uploads de sesion del arranque anterior (PDFs subidos)
+    try:
+        # Borrar carpeta de uploads del disco
+        if config.SESSION_UPLOADS_DIR.exists():
+            for p in config.SESSION_UPLOADS_DIR.glob("*"):
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+        config.SESSION_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        logger.warning("No se pudo limpiar la carpeta de uploads: %s", exc)
+
+    try:
+        engine = get_engine()
+        n = engine.clear_session_uploads()
+        if n:
+            logger.info("Limpiados %d chunks de subidas previas", n)
+        logger.info("RAG inicializado correctamente.")
+    except Exception as exc:
+        logger.error("Error al inicializar el RAG: %s", exc)
+
+
+def _safe_name(name: str) -> str:
+    """Sanea un nombre de fichero para guardarlo en disco."""
+    base = Path(name).name
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base)
+    if not base.lower().endswith(".pdf"):
+        base += ".pdf"
+    return base[:200]
+
+
+# ----------------------------------------------------------------------
+# Endpoints
+# ----------------------------------------------------------------------
+@app.get("/", include_in_schema=False)
+def root() -> FileResponse:
+    index_path = config.WEB_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="web/index.html no encontrado")
+    return FileResponse(str(index_path))
+
+
+@app.get("/api/health")
+def health() -> JSONResponse:
+    try:
+        get_engine()
+        return JSONResponse({"status": "ok", "llm": config.LLM_MODEL})
+    except Exception as exc:
+        return JSONResponse({"status": "error", "detail": str(exc)}, status_code=503)
+
+
+@app.get("/api/models", response_model=ModelsResponse)
+def models() -> ModelsResponse:
+    available = list_ollama_models()
+    if config.LLM_MODEL not in available:
+        available = [config.LLM_MODEL] + available
+    return ModelsResponse(default=config.LLM_MODEL, models=available)
+
+
+@app.get("/api/documents", response_model=DocumentsResponse)
+def documents() -> DocumentsResponse:
+    try:
+        engine: RAGEngine = get_engine()
+        info = engine.list_indexed_documents()
+        return DocumentsResponse(
+            total_chunks=info["total_chunks"],
+            total_files=info["total_files"],
+            categorias=info["categorias"],
+            files=[DocumentInfo(**f) for f in info["files"]],
+        )
+    except Exception as exc:
+        logger.exception("Error listando documentos")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/pdf/{rel_path:path}")
+def serve_pdf(rel_path: str) -> FileResponse:
+    """Sirve un PDF de DATA_DIR o de SESSION_UPLOADS_DIR (prefijo _session/)."""
+    rel_path = rel_path.replace("\\", "/").lstrip("/")
+
+    # PDFs subidos por el usuario: viven en SESSION_UPLOADS_DIR
+    if rel_path.startswith("_session/"):
+        name = rel_path[len("_session/"):]
+        full = (config.SESSION_UPLOADS_DIR / name).resolve()
+        try:
+            full.relative_to(config.SESSION_UPLOADS_DIR.resolve())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Ruta fuera de uploads")
+    else:
+        full = (config.DATA_DIR / rel_path).resolve()
+        try:
+            full.relative_to(config.DATA_DIR.resolve())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Ruta fuera de DATA_DIR")
+
+    if not full.exists() or not full.is_file():
+        raise HTTPException(status_code=404, detail=f"PDF no encontrado: {rel_path}")
+    if full.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="Solo se sirven PDFs")
+
+    return FileResponse(
+        str(full),
+        media_type="application/pdf",
+        filename=full.name,
+        headers={"Content-Disposition": f'inline; filename="{full.name}"'},
+    )
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+def chat(req: ChatRequest) -> ChatResponse:
+    try:
+        engine: RAGEngine = get_engine()
+        response = engine.query(
+            req.question,
+            model=req.model,
+            top_k=req.top_k,
+            use_hyde=req.use_hyde,
+            use_rewrite=req.use_rewrite,
+            use_cache=req.use_cache,
+        )
+        return ChatResponse(**response.to_dict())
+    except Exception as exc:
+        logger.exception("Error procesando la consulta")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+def main() -> None:
+    uvicorn.run(
+        "src.server:app",
+        host=config.SERVER_HOST,
+        port=config.SERVER_PORT,
+        reload=False,
+        log_level="info",
+    )
+
+
+if __name__ == "__main__":
+    main()
