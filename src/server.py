@@ -251,6 +251,39 @@ def chat(req: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.post("/api/summarize", response_model=SummarizeResponse)
+def summarize(req: SummarizeRequest) -> SummarizeResponse:
+    try:
+        engine: RAGEngine = get_engine()
+        info = engine.summarize_document(req.file, model=req.model)
+        return SummarizeResponse(
+            file=info["file"],
+            summary=info["summary"],
+            chunks=info["chunks"],
+            model=info.get("model", ""),
+        )
+    except Exception as exc:
+        logger.exception("Error resumiendo documento")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/cache/clear")
+def cache_clear() -> dict:
+    try:
+        engine: RAGEngine = get_engine()
+        return engine.cache_clear()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/cache/stats")
+def cache_stats() -> dict:
+    try:
+        return get_engine().cache_stats()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 def main() -> None:
     uvicorn.run(
         "src.server:app",
