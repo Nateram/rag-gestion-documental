@@ -1,0 +1,70 @@
+# Docker Compose con DOS servicios:
+#   - chromadb : base vectorial (puerto 8001)
+#   - ollama   : servidor LLM + embeddings (puerto 11434)
+#
+# Comandos:
+#   docker compose up -d                  # arranca ambos servicios
+#   docker compose exec ollama ollama pull llama3        # descargar modelo
+#   docker compose exec ollama ollama pull nomic-embed-text
+#   docker compose down                   # parar
+#   docker compose logs -f ollama         # ver logs
+#
+# Para que la app use estos contenedores, en .env:
+#   CHROMA_HTTP=true
+#   CHROMA_HTTP_HOST=localhost
+#   CHROMA_HTTP_PORT=8001
+#   OLLAMA_HOST=http://localhost:11434
+
+services:
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: rag_chromadb
+    ports:
+      - "8001:8000"
+    volumes:
+      - chromadb_data:/chroma/chroma
+    environment:
+      - IS_PERSISTENT=TRUE
+      - PERSIST_DIRECTORY=/chroma/chroma
+      - ANONYMIZED_TELEMETRY=FALSE
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v2/heartbeat"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: rag_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      # Reutiliza la carpeta de modelos ya descargados en el host (~/.ollama).
+      # De este modo el contenedor NO vuelve a bajar llama3, gemma, etc.
+      #   Windows : C:\Users\<usuario>\.ollama   (${USERPROFILE}/.ollama)
+      #   Linux   : /home/<usuario>/.ollama      (${HOME}/.ollama)
+      #   macOS   : /Users/<usuario>/.ollama     (${HOME}/.ollama)
+      # IMPORTANTE: el Ollama nativo del host (icono en la bandeja del sistema)
+      # debe estar parado antes de levantar este contenedor; los dos no pueden
+      # escribir a la vez sobre la misma carpeta de modelos.
+      - "${USERPROFILE:-${HOME}}/.ollama:/root/.ollama"
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h         # mantener modelos cargados 24h
+      - OLLAMA_HOST=0.0.0.0:11434
+      - OLLAMA_NUM_PARALLEL=2         # hasta 2 peticiones en paralelo
+    restart: unless-stopped
+    # Descomentar las 6 lineas siguientes si la maquina tiene GPU NVIDIA:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  chromadb_data:
+    driver: local
+  # ollama_data ya no se usa: el contenedor monta directamente la carpeta
+  # ~/.ollama del host para reaprovechar los modelos ya descargados.
