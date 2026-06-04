@@ -1,0 +1,38 @@
+# Override de docker-compose que activa la GPU NVIDIA en el servicio ollama.
+#
+# Uso (manual):
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#
+# El launcher (scripts/launch_all.py) detecta automaticamente si Docker tiene
+# el runtime NVIDIA disponible y aplica este override sin que el usuario haga nada.
+#
+# Requisitos en la maquina host (Windows):
+#   - Driver NVIDIA reciente con soporte CUDA en WSL2.
+#   - Docker Desktop con backend WSL2.
+#   - NVIDIA Container Toolkit (se instala con drivers recientes).
+#
+# Comprobacion rapida:
+#   docker run --rm --gpus all nvidia/cuda:12.2.0-base-ubuntu22.04 nvidia-smi
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+        # Limites de RAM y CPU del contenedor (Ollama puede usarlos cuando
+        # parte de la inferencia se queda en CPU; con 64 GB sobra de sobra).
+        limits:
+          memory: 40g
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+      - OLLAMA_HOST=0.0.0.0:11434
+      - OLLAMA_NUM_PARALLEL=1            # 1 peticion a la vez con ctx grande
+      - OLLAMA_MAX_LOADED_MODELS=2       # caben llama3 + nomic-embed
+      # GPU: dejar que Ollama detecte la VRAM disponible automaticamente.
+      - OLLAMA_GPU_OVERHEAD=0
+      # Permite ventanas de contexto grandes (hasta 32K) sin warnings.
+      - OLLAMA_NUM_CTX=16384
