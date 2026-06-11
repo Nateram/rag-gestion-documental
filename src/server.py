@@ -233,6 +233,67 @@ def serve_pdf(rel_path: str) -> FileResponse:
     )
 
 
+@app.post("/api/upload")
+async def upload_pdf(file: UploadFile = File(...)) -> dict:
+    """Sube un PDF y lo indexa como parte de la SESION (se borra al reiniciar)."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Falta el nombre de fichero")
+    safe = _safe_name(file.filename)
+    dest = config.SESSION_UPLOADS_DIR / safe
+    # Guardar el binario en disco
+    try:
+        with dest.open("wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"No se pudo guardar: {exc}") from exc
+    finally:
+        await file.close()
+
+    try:
+        engine: RAGEngine = get_engine()
+        info = engine.add_session_pdf(dest, safe)
+        return {
+            "ok": True,
+            "file": info["file"],
+            "rel_path": info.get("rel_path", f"_session/{safe}"),
+            "pages": info["pages"],
+            "chunks": info["chunks"],
+            "error": info.get("error"),
+        }
+    except Exception as exc:
+        # Si la indexacion fallo, borramos el binario para no dejar basura
+        try:
+            dest.unlink()
+        except Exception:
+            pass
+        logger.exception("Error indexando PDF subido")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/session-uploads")
+def list_session_uploads() -> dict:
+    try:
+        return {"files": get_engine().list_session_uploads()}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.delete("/api/session-uploads")
+def clear_session_uploads() -> dict:
+    try:
+        engine = get_engine()
+        n = engine.clear_session_uploads()
+        # Borrar tambien los binarios del disco
+        for p in config.SESSION_UPLOADS_DIR.glob("*"):
+            try:
+                p.unlink()
+            except Exception:
+                pass
+        return {"deleted_chunks": n}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(req: ChatRequest) -> ChatResponse:
     try:
