@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from . import config
 from .rag import RAGEngine, get_engine, list_ollama_models
+from .organigrama import generate_organigrama_pdf
 
 logging.basicConfig(
     level=logging.INFO,
@@ -342,6 +343,26 @@ def cache_stats() -> dict:
     try:
         return get_engine().cache_stats()
     except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/organigrama")
+def organigrama_endpoint() -> Response:
+    """Genera y devuelve un PDF con el organigrama completo de la empresa."""
+    try:
+        pdf_bytes, title, n = generate_organigrama_pdf()
+        filename = f"{title}.pdf"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "X-Generated-Title": title,
+                "X-Employee-Count": str(n),
+            },
+        )
+    except Exception as exc:
+        logger.exception("Error generando organigrama")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
