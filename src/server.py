@@ -27,6 +27,8 @@ from pydantic import BaseModel, Field
 
 from . import config
 from .rag import RAGEngine, get_engine, list_ollama_models
+from .pdfgen import generate_pdf
+from .organigrama import generate_organigrama_pdf
 
 logging.basicConfig(
     level=logging.INFO,
@@ -233,6 +235,67 @@ def serve_pdf(rel_path: str) -> FileResponse:
     )
 
 
+@app.post("/api/upload")
+async def upload_pdf(file: UploadFile = File(...)) -> dict:
+    """Sube un PDF y lo indexa como parte de la SESION (se borra al reiniciar)."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Falta el nombre de fichero")
+    safe = _safe_name(file.filename)
+    dest = config.SESSION_UPLOADS_DIR / safe
+    # Guardar el binario en disco
+    try:
+        with dest.open("wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"No se pudo guardar: {exc}") from exc
+    finally:
+        await file.close()
+
+    try:
+        engine: RAGEngine = get_engine()
+        info = engine.add_session_pdf(dest, safe)
+        return {
+            "ok": True,
+            "file": info["file"],
+            "rel_path": info.get("rel_path", f"_session/{safe}"),
+            "pages": info["pages"],
+            "chunks": info["chunks"],
+            "error": info.get("error"),
+        }
+    except Exception as exc:
+        # Si la indexacion fallo, borramos el binario para no dejar basura
+        try:
+            dest.unlink()
+        except Exception:
+            pass
+        logger.exception("Error indexando PDF subido")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/session-uploads")
+def list_session_uploads() -> dict:
+    try:
+        return {"files": get_engine().list_session_uploads()}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.delete("/api/session-uploads")
+def clear_session_uploads() -> dict:
+    try:
+        engine = get_engine()
+        n = engine.clear_session_uploads()
+        # Borrar tambien los binarios del disco
+        for p in config.SESSION_UPLOADS_DIR.glob("*"):
+            try:
+                p.unlink()
+            except Exception:
+                pass
+        return {"deleted_chunks": n}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(req: ChatRequest) -> ChatResponse:
     try:
@@ -281,6 +344,52 @@ def cache_stats() -> dict:
     try:
         return get_engine().cache_stats()
     except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+
+@app.get("/api/organigrama")
+def organigrama_endpoint() -> Response:
+    """Genera y devuelve un PDF con el organigrama completo de la empresa."""
+    try:
+        pdf_bytes, title, n = generate_organigrama_pdf()
+        filename = f"{title}.pdf"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "X-Generated-Title": title,
+                "X-Employee-Count": str(n),
+            },
+        )
+    except Exception as exc:
+        logger.exception("Error generando organigrama")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/generate-pdf")
+def generate_pdf_endpoint(req: GeneratePDFRequest) -> Response:
+    """Genera un PDF a partir de una instruccion en lenguaje natural."""
+    try:
+        engine: RAGEngine = get_engine()
+        pdf_bytes, title = generate_pdf(
+            instruction=req.instruction,
+            rag_engine=engine,
+            model=req.model,
+            top_k=req.top_k,
+        )
+        filename = f"{title}.pdf"
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Generated-Title": title,
+            },
+        )
+    except Exception as exc:
+        logger.exception("Error generando PDF")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
