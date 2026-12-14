@@ -52,6 +52,7 @@ REGLAS DE EXTRACCION (PRIORIDAD MAXIMA)
 4. Si te falta un dato concreto (por ejemplo el correo de una persona), enumera al empleado igualmente y anade entre parentesis "(no disponible)". NO descartes la fila entera por no tener un campo. NO INVENTES el dato faltante.
 5. CORREOS ELECTRONICOS: solo escribe una direccion de correo si aparece LITERALMENTE en el CONTEXTO. NUNCA construyas direcciones siguiendo un patron (no inventes "nombre.apellido@empresa.com"). Si no hay correo en el contexto para una persona, escribe SIEMPRE "(correo no disponible)".
 6. CITAS: cita UNICAMENTE nombres de fichero que aparezcan en las etiquetas [ ... ] del CONTEXTO, y cita el fichero del que has sacado ESE dato concreto. Nunca cites un documento que no este en el CONTEXTO. Si el dato sale de un documento distinto al que el usuario esperaba (por ejemplo, el salario aparece en una descripcion de puestos y no en un contrato), dilo asi.
+7. DOCUMENTOS SUBIDOS: las etiquetas que empiezan por _session/ son PDFs que el usuario ha subido en esta sesion (por ejemplo, un contrato nuevo). Si un documento subido y otro del corpus dan datos distintos sobre lo mismo, da LOS DOS datos y di de que fichero sale cada uno; si la pregunta habla de lo "nuevo", "actualizado" o "subido", el dato principal es el del documento subido.
 
 ==================================================
 EJEMPLOS DE COMPORTAMIENTO CORRECTO (personas y ficheros ficticios)
@@ -544,6 +545,37 @@ class RAGEngine:
         contracts = [v for k, v in best.items() if k not in headers]
         return contracts + [headers[k] for k in sorted(headers)]
 
+    _SESSION_WORDS = ("subid", "subi ", "he subido", "adjunt", "nuevo", "nueva",
+                      "actualizad", "ultimo", "ultima", "sesion", "generad")
+
+    def _session_chunks(self, question: str) -> list[tuple[dict, str]]:
+        """Fragmentos de los PDFs subidos en la sesion que tocan a la pregunta.
+
+        Un PDF subido suele llamarse de forma generica ("CONTRATO DE
+        TRABAJO.pdf"), asi que el refuerzo por nombre de fichero no lo
+        encuentra, y en "sueldo de Dwight" el contrato original lo desplaza
+        del top-k. Se anaden sus fragmentos si (a) contienen algun nombre
+        propio de la pregunta o (b) la pregunta alude a algo subido o nuevo.
+        """
+        try:
+            data = self._collection.get(where={"is_session_upload": True},
+                                        include=["documents", "metadatas"])
+        except Exception as exc:
+            logger.warning("No se pudieron leer los PDFs de sesion: %s", exc)
+            return []
+        docs = data.get("documents") or []
+        if not docs:
+            return []
+        q = self._norm(question)
+        mentions_upload = any(w in q + " " for w in self._SESSION_WORDS)
+        names = {self._norm(n) for n in self._proper_nouns(question)}
+        out = []
+        for meta, doc in zip(data.get("metadatas") or [], docs):
+            text_norm = self._norm(doc or "")
+            if mentions_upload or any(n in text_norm for n in names):
+                out.append((meta or {}, doc))
+        return out[:8]
+
     @staticmethod
     def _fit_budget(blocks: list[str]) -> tuple[list[str], int]:
         """Recorta el contexto para que quepa en la ventana del modelo.
@@ -734,6 +766,27 @@ class RAGEngine:
                 boost_blocks.append(f"[{tag}]\n{text.strip()}")
                 boost_sources.append(self._meta_source(meta, text, "nombre propio"))
 
+        # 4c) PDFs SUBIDOS en la sesion que mencionan a la persona de la
+        #     pregunta (o si la pregunta habla de algo subido/nuevo). Van al
+        #     final: el usuario los ha subido precisamente para preguntar.
+        session_blocks: list[str] = []
+        session_sources: list[Source] = []
+        for meta, text in self._session_chunks(question):
+            tag = meta.get("relative_path") or meta.get("file_name", "doc")
+            key = (tag, text.strip()[:120])
+            if key in seen_keys:
+                # ya recuperado por similitud: se mueve al final (mas peso)
+                retrieved_blocks = [b for b in retrieved_blocks
+                                    if not (b.startswith(f"[{tag}]\n") and
+                                            b[len(tag) + 3:].startswith(text.strip()[:120]))]
+            seen_keys.add(key)
+            session_blocks.append(
+                f"[{tag}]\n(PDF subido por el usuario en esta sesion; "
+                f"no forma parte de la documentacion oficial)\n{text.strip()}")
+            session_sources.append(self._meta_source(meta, text, "subido en la sesion"))
+        if session_blocks:
+            techs.append(f"pdf_sesion:{len(session_blocks)}")
+
         # Orden final: menos importante -> mas importante.
         # NOTA: anteriormente se inyectaba aqui un bloque [PLANTILLA_COMPLETA]
         # parseado desde los nombres de fichero. Se ha eliminado por considerarse
@@ -741,7 +794,7 @@ class RAGEngine:
         # informacion extraida semanticamente del corpus). La enumeracion
         # completa de empleados sigue disponible de forma EXPLICITA mediante el
         # endpoint /api/organigrama y el boton "Organigrama" de la interfaz.
-        ctx_blocks = retrieved_blocks + coverage_blocks + boost_blocks
+        ctx_blocks = retrieved_blocks + coverage_blocks + boost_blocks + session_blocks
         ctx_blocks, dropped = self._fit_budget(ctx_blocks)
         if dropped:
             logger.warning("Contexto recortado: %d bloques menos relevantes fuera para no exceder num_ctx", dropped)
@@ -776,7 +829,7 @@ class RAGEngine:
         sent = " ".join(context_str.split())
         sources: list[Source] = []
         seen_src: set[tuple[str, int | None, str]] = set()
-        for s in boost_sources + self._nodes_to_sources(nodes) + extra_sources:
+        for s in session_sources + boost_sources + self._nodes_to_sources(nodes) + extra_sources:
             k = (s.file, s.page, s.snippet[:80])
             probe = " ".join(s.snippet.split())[:60]
             if probe and probe not in sent:
