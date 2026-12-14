@@ -157,12 +157,12 @@ def _startup() -> None:
         if st.get("obsolete"):
             logger.warning("INDICE OBSOLETO: se creo con otra forma de vectorizar (%r). "
                            "Reindexa con: python -m src.ingest --reset", st.get("scheme"))
-        elif st["missing"] or st["extra"]:
+        elif st["missing"] or st["extra"] or st.get("changed"):
             logger.warning(
-                "INDICE DESACTUALIZADO: %d PDFs sin indexar (%s%s) y %d ficheros "
-                "indexados que ya no existen. Ejecuta: python -m src.ingest --sync",
+                "INDICE DESACTUALIZADO: %d PDFs sin indexar (%s%s), %d modificados y %d "
+                "ficheros indexados que ya no existen. Ejecuta: python -m src.ingest --sync",
                 len(st["missing"]), ", ".join(st["missing"][:3]),
-                "..." if len(st["missing"]) > 3 else "", len(st["extra"]),
+                "..." if len(st["missing"]) > 3 else "", len(st.get("changed", [])), len(st["extra"]),
             )
         else:
             logger.info("Indice al dia: %d chunks, todos los PDFs indexados.", st["chunks"])

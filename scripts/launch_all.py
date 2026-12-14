@@ -594,8 +594,9 @@ def main() -> None:
             if not run_ingest(reset=True):
                 print("\nABORTO: la reindexacion fallo.")
                 sys.exit(1)
-        elif st["missing"] or st["extra"]:
+        elif st["missing"] or st["extra"] or st.get("changed"):
             print(f"  Indice desactualizado: {len(st['missing'])} PDFs sin indexar, "
+                  f"{len(st.get('changed', []))} modificados, "
                   f"{len(st['extra'])} ficheros indexados que ya no existen.")
             for m in st["missing"][:15]:
                 print(f"     + {m}")
