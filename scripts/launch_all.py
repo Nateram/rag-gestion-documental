@@ -473,6 +473,20 @@ def collection_size() -> int:
         return -1
 
 
+def index_status() -> dict | None:
+    """Compara los PDFs en disco con los indexados (None si no se puede)."""
+    try:
+        from src.ingest import index_status as _status
+        return _status()
+    except Exception as exc:
+        print(f"  AVISO: no se pudo comprobar el indice ({exc})")
+        return None
+
+
+def run_sync() -> bool:
+    return _run([sys.executable, "-m", "src.ingest", "--sync"], cwd=str(ROOT)).returncode == 0
+
+
 def run_ingest(reset: bool = False) -> bool:
     cmd = [sys.executable, "-m", "src.ingest"]
     if reset:
@@ -569,7 +583,27 @@ def main() -> None:
             print("\nABORTO: la ingesta fallo.")
             sys.exit(1)
     else:
-        print(f"  OK: {n} chunks ya indexados")
+        # Antes solo se indexaba si la coleccion estaba vacia: los PDFs
+        # anadidos despues (p. ej. los 12 contratos) nunca llegaban al indice.
+        st = index_status()
+        if st is None:
+            print(f"  OK: {n} chunks ya indexados (no se pudo comparar con el disco)")
+        elif st.get("obsolete"):
+            print("  El indice se creo con una forma de vectorizar antigua "
+                  f"({st.get('scheme')!r}); se reconstruye entero.")
+            if not run_ingest(reset=True):
+                print("\nABORTO: la reindexacion fallo.")
+                sys.exit(1)
+        elif st["missing"] or st["extra"]:
+            print(f"  Indice desactualizado: {len(st['missing'])} PDFs sin indexar, "
+                  f"{len(st['extra'])} ficheros indexados que ya no existen.")
+            for m in st["missing"][:15]:
+                print(f"     + {m}")
+            if not run_sync():
+                print("\nABORTO: la sincronizacion del indice fallo.")
+                sys.exit(1)
+        else:
+            print(f"  OK: {n} chunks; todos los PDFs del corpus estan indexados")
 
     # 6) Servidor
     _step(6, "Arrancando servidor web...")
