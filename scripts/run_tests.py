@@ -97,6 +97,24 @@ TESTS: list[TestCase] = [
         expected_sources=["Contrato_"],
         top_k=20,
     ),
+    # --- Regresiones (dic. 2026): contratos sin indexar y enumeraciones incompletas ---
+    TestCase(
+        name="Correo y sueldo de Dwight (CV + contrato)",
+        question="de Dwight K. Schrute dime su correo y sueldo",
+        expected_keywords=["5,000", "5.000", "60,000", "60.000"],
+        # Se comprueba la parte local del correo: el dominio esta escrito de dos
+        # formas en el corpus (papelinfinito / papelinfinto), ver README.
+        must_contain_all=["dwight.schrute@"],
+        expected_sources=["Contrato_Dwight"],
+    ),
+    TestCase(
+        name="Correo de todos los empleados (cobertura por persona)",
+        question="Listame todos los empleados con su cargo y correo",
+        expected_keywords=["@papelinfin"],
+        must_contain_all=["michael.scott@", "jim.halpert@", "pam.beesly@",
+                          "stanley.hudson@", "kelly.kapoor@", "toby.flenderson@"],
+        expected_sources=["CV_"],
+    ),
     TestCase(
         name="Caso negativo (factura en Marte)",
         question="Cuanto factura la empresa en Marte?",

@@ -8,11 +8,12 @@ Uso:
     python -m src.ingest                 # usa la configuración por defecto
     python -m src.ingest --data-dir X    # indexa otra carpeta
     python -m src.ingest --reset         # borra el índice antes de indexar
+    python -m src.ingest --sync          # indexa solo los PDFs nuevos (y retira los borrados)
+    python -m src.ingest --status        # dice si el índice está al día
 """
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -53,28 +54,50 @@ def _get_chroma_collection(reset: bool = False):
             client.delete_collection(name=config.CHROMA_COLLECTION)
         except Exception as exc:
             print(f"[ingest] (no habia coleccion previa: {exc})")
-        # Y si el storage local existe (modo embebido), tambien lo borramos.
-        if not config.CHROMA_HTTP and config.STORAGE_DIR.exists():
-            print(f"[ingest] Borrando indice local en {config.STORAGE_DIR}")
-            shutil.rmtree(config.STORAGE_DIR)
-            config.STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+        # NOTA: antes tambien se borraba la carpeta del indice local con
+        # shutil.rmtree. Con el cliente de Chroma ya abierto en este proceso,
+        # lo escrito despues se perdia (indice vacio o incompleto). Borrar la
+        # coleccion es suficiente: Chroma elimina sus propios ficheros.
 
-    collection = client.get_or_create_collection(name=config.CHROMA_COLLECTION)
+    collection = client.get_or_create_collection(
+        name=config.CHROMA_COLLECTION,
+        metadata={"embed_scheme": config.EMBED_SCHEME},  # solo se aplica al crearla
+    )
+    if collection.count() == 0 and (collection.metadata or {}).get("embed_scheme") != config.EMBED_SCHEME:
+        collection.modify(metadata={"embed_scheme": config.EMBED_SCHEME})
     return ChromaVectorStore(chroma_collection=collection), collection
 
 
-def _load_documents(data_dir: Path) -> list:
-    """Carga recursivamente todos los PDFs de ``data_dir``."""
+def prepare_for_embedding(doc) -> None:
+    """Deja fuera del texto vectorizado todos los metadatos salvo EMBED_METADATA_KEYS.
+
+    Los metadatos se siguen guardando (sirven para citar y filtrar); solo
+    se excluyen del calculo del embedding. Los nodos heredan esta lista.
+    """
+    excluded = [k for k in doc.metadata if k not in config.EMBED_METADATA_KEYS]
+    doc.excluded_embed_metadata_keys = excluded
+    doc.excluded_llm_metadata_keys = excluded
+
+
+def _load_documents(data_dir: Path, only: list[Path] | None = None) -> list:
+    """Carga los PDFs de ``data_dir`` (todos, o solo los de ``only``)."""
     if not data_dir.exists():
         raise FileNotFoundError(f"No existe la carpeta de datos: {data_dir}")
 
-    print(f"[ingest] Leyendo PDFs desde {data_dir}")
-    reader = SimpleDirectoryReader(
-        input_dir=str(data_dir),
-        required_exts=[".pdf"],
-        recursive=True,
-        filename_as_id=True,
-    )
+    if only:
+        print(f"[ingest] Leyendo {len(only)} PDFs nuevos de {data_dir}")
+        reader = SimpleDirectoryReader(
+            input_files=[str(p) for p in only],
+            filename_as_id=True,
+        )
+    else:
+        print(f"[ingest] Leyendo PDFs desde {data_dir}")
+        reader = SimpleDirectoryReader(
+            input_dir=str(data_dir),
+            required_exts=[".pdf"],
+            recursive=True,
+            filename_as_id=True,
+        )
     documents = reader.load_data()
 
     # Enriquecemos los metadatos con el path relativo (util para la UI)
@@ -88,6 +111,7 @@ def _load_documents(data_dir: Path) -> list:
             except ValueError:
                 doc.metadata["relative_path"] = file_path
                 doc.metadata["categoria"] = "raiz"
+        prepare_for_embedding(doc)
 
     print(f"[ingest] {len(documents)} paginas/documentos cargados")
     return documents
@@ -130,6 +154,98 @@ def ingest(data_dir: Path | None = None, reset: bool = False) -> int:
     return n_nodes
 
 
+def _norm_rel(p: str) -> str:
+    return p.replace("\\", "/")
+
+
+def disk_pdfs(data_dir: Path | None = None) -> dict[str, Path]:
+    """PDFs presentes en disco: {ruta relativa normalizada: ruta absoluta}."""
+    data_dir = (data_dir or config.DATA_DIR).resolve()
+    return {
+        _norm_rel(str(p.resolve().relative_to(data_dir))): p
+        for p in data_dir.rglob("*.pdf")
+    }
+
+
+def indexed_pdfs(collection) -> dict[str, str]:
+    """PDFs del corpus presentes en el indice: {ruta normalizada: ruta tal cual se guardo}.
+
+    Excluye los PDFs subidos en la sesion (prefijo ``_session/``).
+    """
+    metas = collection.get(include=["metadatas"])["metadatas"] or []
+    out: dict[str, str] = {}
+    for m in metas:
+        rel = (m or {}).get("relative_path")
+        if rel and not (m or {}).get("is_session_upload"):
+            out[_norm_rel(rel)] = rel
+    return out
+
+
+def index_status(data_dir: Path | None = None) -> dict:
+    """Compara el indice con los PDFs en disco.
+
+    Devuelve ``{"chunks": n, "missing": [...], "extra": [...]}`` donde
+    *missing* son PDFs en disco que no estan indexados y *extra* son
+    ficheros indexados que ya no existen en disco.
+    """
+    client = config.get_chroma_client()
+    on_disk = disk_pdfs(data_dir)
+    try:
+        collection = client.get_collection(name=config.CHROMA_COLLECTION)
+    except Exception:   # aun no existe: no la creamos aqui (perderia la marca de esquema)
+        return {"chunks": 0, "missing": sorted(on_disk), "extra": [],
+                "obsolete": False, "scheme": None}
+    in_index = indexed_pdfs(collection)
+    scheme = (collection.metadata or {}).get("embed_scheme")
+    return {
+        "chunks": collection.count(),
+        "missing": sorted(set(on_disk) - set(in_index)),
+        "extra": sorted(set(in_index) - set(on_disk)),
+        # Indice construido con otra forma de vectorizar: hay que rehacerlo entero.
+        "obsolete": collection.count() > 0 and scheme != config.EMBED_SCHEME,
+        "scheme": scheme,
+    }
+
+
+def sync(data_dir: Path | None = None) -> dict:
+    """Ingesta incremental: indexa los PDFs nuevos y retira los que ya no existen.
+
+    Evita tener que reindexar todo el corpus cuando se anaden documentos
+    (p. ej. los contratos) despues de la primera ingesta.
+    """
+    data_dir = data_dir or config.DATA_DIR
+    if index_status(data_dir)["obsolete"]:
+        print("[ingest] El indice se creo con otra forma de vectorizar: se reconstruye entero")
+        n = ingest(data_dir=data_dir, reset=True)
+        return {"added": ["(reindexado completo)"], "removed": [], "chunks": n}
+    Settings.embed_model = _build_embedding_model()
+    Settings.llm = None
+    Settings.node_parser = SentenceSplitter(
+        chunk_size=config.CHUNK_SIZE, chunk_overlap=config.CHUNK_OVERLAP,
+    )
+    vector_store, collection = _get_chroma_collection(reset=False)
+    on_disk = disk_pdfs(data_dir)
+    in_index = indexed_pdfs(collection)
+    missing = sorted(set(on_disk) - set(in_index))
+    extra = sorted(set(in_index) - set(on_disk))
+
+    if extra:
+        print(f"[ingest] Retirando {len(extra)} ficheros que ya no estan en disco")
+        collection.delete(where={"relative_path": {"$in": [in_index[e] for e in extra]}})
+    if missing:
+        for m in missing:
+            print(f"[ingest]   + {m}")
+        documents = _load_documents(data_dir, only=[on_disk[m] for m in missing])
+        storage_context = StorageContext.from_defaults(vector_store=vector_store)
+        t0 = time.time()
+        VectorStoreIndex.from_documents(documents, storage_context=storage_context, show_progress=True)
+        print(f"[ingest] {len(missing)} PDFs anadidos en {time.time() - t0:.1f}s")
+    if not missing and not extra:
+        print("[ingest] El indice ya estaba al dia")
+    print(f"[ingest] Total: {collection.count()} chunks de {len(disk_pdfs(data_dir))} PDFs")
+    return {"added": missing, "removed": extra, "chunks": collection.count()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ingesta de documentos para el RAG")
     parser.add_argument(
@@ -143,9 +259,32 @@ def main() -> None:
         action="store_true",
         help="Borrar el indice existente antes de empezar",
     )
+    parser.add_argument(
+        "--sync",
+        action="store_true",
+        help="Indexar solo los PDFs que faltan y retirar los que ya no existen",
+    )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Mostrar si el indice esta al dia respecto a los PDFs en disco",
+    )
     args = parser.parse_args()
 
     print(config.describe())
+    if args.status:
+        st = index_status(args.data_dir)
+        print(f"[ingest] {st['chunks']} chunks indexados")
+        print(f"[ingest] PDFs sin indexar: {len(st['missing'])}")
+        for m in st["missing"]:
+            print(f"           - {m}")
+        print(f"[ingest] Ficheros indexados que ya no existen: {len(st['extra'])}")
+        print(f"[ingest] Esquema de vectorizacion: {st['scheme']!r} "
+              f"({'OBSOLETO, hay que reindexar' if st['obsolete'] else 'al dia'})")
+        sys.exit(0 if not (st["missing"] or st["extra"] or st["obsolete"]) else 2)
+    if args.sync:
+        res = sync(args.data_dir)
+        sys.exit(0 if res["chunks"] > 0 else 1)
     n = ingest(data_dir=args.data_dir, reset=args.reset)
     sys.exit(0 if n > 0 else 1)
 

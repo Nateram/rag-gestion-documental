@@ -54,6 +54,7 @@ class SourceModel(BaseModel):
     page: int | None = None
     score: float | None = None
     snippet: str = ""
+    via: str = ""
 
 
 class ChatResponse(BaseModel):
@@ -147,6 +148,26 @@ def _startup() -> None:
         logger.info("RAG inicializado correctamente.")
     except Exception as exc:
         logger.error("Error al inicializar el RAG: %s", exc)
+        return
+
+    # Aviso si hay PDFs del corpus que no estan en el indice (o al reves)
+    try:
+        from .ingest import index_status
+        st = index_status()
+        if st.get("obsolete"):
+            logger.warning("INDICE OBSOLETO: se creo con otra forma de vectorizar (%r). "
+                           "Reindexa con: python -m src.ingest --reset", st.get("scheme"))
+        elif st["missing"] or st["extra"]:
+            logger.warning(
+                "INDICE DESACTUALIZADO: %d PDFs sin indexar (%s%s) y %d ficheros "
+                "indexados que ya no existen. Ejecuta: python -m src.ingest --sync",
+                len(st["missing"]), ", ".join(st["missing"][:3]),
+                "..." if len(st["missing"]) > 3 else "", len(st["extra"]),
+            )
+        else:
+            logger.info("Indice al dia: %d chunks, todos los PDFs indexados.", st["chunks"])
+    except Exception as exc:
+        logger.warning("No se pudo comprobar el estado del indice: %s", exc)
 
 
 def _safe_name(name: str) -> str:
