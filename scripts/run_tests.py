@@ -102,15 +102,13 @@ TESTS: list[TestCase] = [
         name="Correo y sueldo de Dwight (CV + contrato)",
         question="de Dwight K. Schrute dime su correo y sueldo",
         expected_keywords=["5,000", "5.000", "60,000", "60.000"],
-        # Se comprueba la parte local del correo: el dominio esta escrito de dos
-        # formas en el corpus (papelinfinito / papelinfinto), ver README.
-        must_contain_all=["dwight.schrute@"],
+        must_contain_all=["dwight.schrute@papelinfinito.com"],
         expected_sources=["Contrato_Dwight"],
     ),
     TestCase(
         name="Correo de todos los empleados (cobertura por persona)",
         question="Listame todos los empleados con su cargo y correo",
-        expected_keywords=["@papelinfin"],
+        expected_keywords=["@papelinfinito.com"],
         must_contain_all=["michael.scott@", "jim.halpert@", "pam.beesly@",
                           "stanley.hudson@", "kelly.kapoor@", "toby.flenderson@"],
         expected_sources=["CV_"],

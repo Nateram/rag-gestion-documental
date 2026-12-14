@@ -181,6 +181,18 @@ def indexed_pdfs(collection) -> dict[str, str]:
     return out
 
 
+def changed_pdfs(collection, on_disk: dict[str, Path]) -> list[str]:
+    """PDFs indexados cuyo tamaño en disco ya no coincide con el indexado (modificados)."""
+    metas = collection.get(include=["metadatas"])["metadatas"] or []
+    sizes: dict[str, int] = {}
+    for m in metas:
+        rel, size = (m or {}).get("relative_path"), (m or {}).get("file_size")
+        if rel and size is not None and not (m or {}).get("is_session_upload"):
+            sizes[_norm_rel(rel)] = int(size)
+    return sorted(k for k, size in sizes.items()
+                  if k in on_disk and on_disk[k].stat().st_size != size)
+
+
 def index_status(data_dir: Path | None = None) -> dict:
     """Compara el indice con los PDFs en disco.
 
@@ -193,7 +205,7 @@ def index_status(data_dir: Path | None = None) -> dict:
     try:
         collection = client.get_collection(name=config.CHROMA_COLLECTION)
     except Exception:   # aun no existe: no la creamos aqui (perderia la marca de esquema)
-        return {"chunks": 0, "missing": sorted(on_disk), "extra": [],
+        return {"chunks": 0, "missing": sorted(on_disk), "extra": [], "changed": [],
                 "obsolete": False, "scheme": None}
     in_index = indexed_pdfs(collection)
     scheme = (collection.metadata or {}).get("embed_scheme")
@@ -201,6 +213,7 @@ def index_status(data_dir: Path | None = None) -> dict:
         "chunks": collection.count(),
         "missing": sorted(set(on_disk) - set(in_index)),
         "extra": sorted(set(in_index) - set(on_disk)),
+        "changed": changed_pdfs(collection, on_disk),
         # Indice construido con otra forma de vectorizar: hay que rehacerlo entero.
         "obsolete": collection.count() > 0 and scheme != config.EMBED_SCHEME,
         "scheme": scheme,
@@ -226,12 +239,16 @@ def sync(data_dir: Path | None = None) -> dict:
     vector_store, collection = _get_chroma_collection(reset=False)
     on_disk = disk_pdfs(data_dir)
     in_index = indexed_pdfs(collection)
-    missing = sorted(set(on_disk) - set(in_index))
+    changed = changed_pdfs(collection, on_disk)
+    missing = sorted((set(on_disk) - set(in_index)) | set(changed))
     extra = sorted(set(in_index) - set(on_disk))
 
     if extra:
         print(f"[ingest] Retirando {len(extra)} ficheros que ya no estan en disco")
         collection.delete(where={"relative_path": {"$in": [in_index[e] for e in extra]}})
+    if changed:
+        print(f"[ingest] {len(changed)} PDFs modificados: se reindexan")
+        collection.delete(where={"relative_path": {"$in": [in_index[c] for c in changed]}})
     if missing:
         for m in missing:
             print(f"[ingest]   + {m}")
@@ -279,9 +296,12 @@ def main() -> None:
         for m in st["missing"]:
             print(f"           - {m}")
         print(f"[ingest] Ficheros indexados que ya no existen: {len(st['extra'])}")
+        print(f"[ingest] PDFs modificados desde que se indexaron: {len(st['changed'])}")
+        for c in st["changed"]:
+            print(f"           ~ {c}")
         print(f"[ingest] Esquema de vectorizacion: {st['scheme']!r} "
               f"({'OBSOLETO, hay que reindexar' if st['obsolete'] else 'al dia'})")
-        sys.exit(0 if not (st["missing"] or st["extra"] or st["obsolete"]) else 2)
+        sys.exit(0 if not (st["missing"] or st["extra"] or st["changed"] or st["obsolete"]) else 2)
     if args.sync:
         res = sync(args.data_dir)
         sys.exit(0 if res["chunks"] > 0 else 1)
