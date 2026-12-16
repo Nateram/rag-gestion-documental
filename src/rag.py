@@ -51,14 +51,17 @@ REGLAS DE EXTRACCION (PRIORIDAD MAXIMA)
 3. Para preguntas de tipo "lista todos los empleados/plantilla/personal" enumera a TODAS las personas DISTINTAS que aparezcan en las etiquetas o el contenido del CONTEXTO. Cuenta cada nombre solo una vez aunque salga en varios fragmentos. Si los fragmentos disponibles no cubren a algun empleado, indica al final que la informacion puede estar incompleta.
 4. Si te falta un dato concreto (por ejemplo el correo de una persona), enumera al empleado igualmente y anade entre parentesis "(no disponible)". NO descartes la fila entera por no tener un campo. NO INVENTES el dato faltante.
 5. CORREOS ELECTRONICOS: solo escribe una direccion de correo si aparece LITERALMENTE en el CONTEXTO. NUNCA construyas direcciones siguiendo un patron (no inventes "nombre.apellido@empresa.com"). Si no hay correo en el contexto para una persona, escribe SIEMPRE "(correo no disponible)".
+6. CITAS: cita UNICAMENTE nombres de fichero que aparezcan en las etiquetas [ ... ] del CONTEXTO, y cita el fichero del que has sacado ESE dato concreto. Nunca cites un documento que no este en el CONTEXTO. Si el dato sale de un documento distinto al que el usuario esperaba (por ejemplo, el salario aparece en una descripcion de puestos y no en un contrato), dilo asi.
+7. DOCUMENTOS SUBIDOS: las etiquetas que empiezan por _session/ son PDFs que el usuario ha subido en esta sesion (por ejemplo, un contrato nuevo). Si un documento subido y otro del corpus dan datos distintos sobre lo mismo, da LOS DOS datos y di de que fichero sale cada uno; si la pregunta habla de lo "nuevo", "actualizado" o "subido", el dato principal es el del documento subido.
 
 ==================================================
-EJEMPLOS DE COMPORTAMIENTO CORRECTO
+EJEMPLOS DE COMPORTAMIENTO CORRECTO (personas y ficheros ficticios)
 ==================================================
-Pregunta: "Cual es el salario de Dwight Schrute?"
-CONTEXTO contiene un fragmento etiquetado [Contratos/Contrato_Dwight_Schrute_Jefe_Ventas.pdf] cuyo cuerpo dice "Salario mensual: USD 5,000.00".
-Respuesta CORRECTA: "Segun su contrato, Dwight Schrute cobra USD 5,000.00 al mes como salario base (Contrato_Dwight_Schrute_Jefe_Ventas.pdf)."
-Respuesta INCORRECTA: "No hay informacion sobre el contrato de Dwight Schrute."
+Pregunta: "Cual es el salario de Ana Perez?"
+CONTEXTO contiene un fragmento etiquetado [Contratos/Contrato_Ana_Perez_Analista.pdf] cuyo cuerpo dice "Salario mensual: EUR 2,000.00".
+Respuesta CORRECTA: "Segun su contrato, Ana Perez cobra EUR 2,000.00 al mes como salario base (Contrato_Ana_Perez_Analista.pdf)."
+Respuesta INCORRECTA: "No hay informacion sobre el contrato de Ana Perez."
+Respuesta INCORRECTA: citar un fichero que no aparece en ninguna etiqueta del CONTEXTO.
 
 Pregunta: "Lista todos los empleados."
 CONTEXTO contiene fragmentos etiquetados con 14 nombres distintos.
@@ -141,6 +144,9 @@ class Source:
     page: int | None = None
     score: float | None = None
     snippet: str = ""
+    # Como llego el fragmento al contexto: "" (busqueda semantica),
+    # "nombre propio" (boost por nombre) o "cobertura" (uno por persona).
+    via: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -148,6 +154,7 @@ class Source:
             "page": self.page,
             "score": round(self.score, 4) if self.score is not None else None,
             "snippet": self.snippet,
+            "via": self.via,
         }
 
 
@@ -309,7 +316,8 @@ class RAGEngine:
             half = max(1, len(full_context_blocks) // 2)
             logger.warning("OOM en el LLM. Reintentando con %d/%d chunks de contexto.",
                            half, len(full_context_blocks))
-            reduced_ctx = "\n\n".join(full_context_blocks[:half])
+            # Los bloques van de menos a mas relevante: conservar la mitad FINAL.
+            reduced_ctx = "\n\n".join(full_context_blocks[-half:])
             reduced_prompt = QA_PROMPT_TEMPLATE.format(
                 context_str=reduced_ctx, query_str=original_question
             )
@@ -331,12 +339,26 @@ class RAGEngine:
         "todo el personal", "todo el equipo", "que empleados",
         "quienes son", "quienes trabajan", "quienes hay",
         "lista de empleados", "lista de personal", "dame el listado",
+        "cada empleado", "cada trabajador", "cada persona", "cada uno de los",
+        "una lista", "un listado", "listado de", "todos los trabajadores",
+    )
+    # Palabras que indican que la enumeracion es sobre PERSONAS (activa la
+    # cobertura por persona: un fragmento de cada CV y contrato).
+    _PERSON_WORDS = (
+        "empleado", "plantilla", "personal", "trabajador", "persona", "equipo",
+        "vendedor", "quienes", "quién", "quien", "sueldo", "salario", "correo",
+        "cargo", "contrato", "cv",
     )
 
     @classmethod
     def _needs_high_top_k(cls, question: str) -> bool:
-        q = question.lower()
-        return any(p in q for p in cls._LIST_PATTERNS)
+        q = cls._norm(question)
+        return any(cls._norm(p) in q for p in cls._LIST_PATTERNS)
+
+    @classmethod
+    def _needs_person_coverage(cls, question: str) -> bool:
+        q = cls._norm(question)
+        return cls._needs_high_top_k(question) and any(cls._norm(w) in q for w in cls._PERSON_WORDS)
 
     # ---- Cache de ficheros de personas indexados ----
     _person_files_cache: list[str] | None = None
@@ -462,6 +484,140 @@ class RAGEngine:
     # /api/organigrama (un PDF generado, claramente etiquetado como tal y no
     # disfrazado de respuesta del LLM).
 
+    def _per_person_chunks(self, search_text: str) -> list[tuple[dict, str]]:
+        """Cobertura para enumeraciones: el fragmento MAS relevante de cada CV y contrato.
+
+        El recuperador semantico devuelve los K fragmentos mas parecidos, sin
+        garantizar uno por persona; en "lista todos los empleados con su correo"
+        se quedaban fuera las cabeceras de muchos CVs. Aqui se busca solo entre
+        los ficheros de personas y se toma el mejor fragmento de cada fichero.
+        Son fragmentos reales del corpus (no texto sintetico) y la respuesta lo
+        declara con la tecnica "cobertura_personas:N".
+        """
+        files = self._person_files()
+        if not files:
+            return []
+        try:
+            emb = Settings.embed_model.get_query_embedding(search_text)
+            n = sum(1 for _ in self._collection.get(
+                where={"relative_path": {"$in": files}}, include=[])["ids"])
+            res = self._collection.query(
+                query_embeddings=[emb], n_results=max(1, n),
+                where={"relative_path": {"$in": files}},
+                include=["documents", "metadatas"],
+            )
+        except Exception as exc:
+            logger.warning("No se pudo calcular la cobertura por persona: %s", exc)
+            return []
+        best: dict[str, tuple[dict, str]] = {}
+        for meta, doc in zip(res["metadatas"][0], res["documents"][0]):
+            rel = (meta or {}).get("relative_path")
+            if rel and rel not in best:          # ya vienen ordenados por similitud
+                best[rel] = (meta, doc)
+
+        # En los CVs, la ficha de identidad (nombre, cargo, correo, telefono)
+        # esta en la cabecera: el primer fragmento de la primera pagina. Para
+        # enumerar personas usamos esa cabecera en lugar del fragmento "mas
+        # parecido", que a menudo es otra seccion del CV.
+        import json as _json
+        def _pos(meta: dict) -> tuple[int, int]:
+            try:
+                page = int(meta.get("page_label") or 0)
+            except (TypeError, ValueError):
+                page = 0
+            try:
+                start = int(_json.loads(meta.get("_node_content", "{}")).get("start_char_idx") or 0)
+            except (TypeError, ValueError):
+                start = 0
+            return page, start
+        headers: dict[str, tuple[dict, str]] = {}
+        cv_files = [f for f in files if self._norm(f).startswith("cvs_empleados/")]
+        if cv_files:
+            data = self._collection.get(where={"relative_path": {"$in": cv_files}},
+                                        include=["documents", "metadatas"])
+            for meta, doc in zip(data.get("metadatas") or [], data.get("documents") or []):
+                rel = (meta or {}).get("relative_path")
+                if rel and (rel not in headers or _pos(meta) < _pos(headers[rel][0])):
+                    headers[rel] = (meta, doc)
+
+        # Orden de menos a mas importante (el contexto se recorta por el principio):
+        # primero el mejor fragmento de cada contrato y al final las fichas de los CVs.
+        contracts = [v for k, v in best.items() if k not in headers]
+        return contracts + [headers[k] for k in sorted(headers)]
+
+    _SESSION_WORDS = ("subid", "subi ", "he subido", "adjunt", "nuevo", "nueva",
+                      "actualizad", "ultimo", "ultima", "sesion", "generad")
+
+    def _session_chunks(self, question: str) -> list[tuple[dict, str]]:
+        """Fragmentos de los PDFs subidos en la sesion que tocan a la pregunta.
+
+        Un PDF subido suele llamarse de forma generica ("CONTRATO DE
+        TRABAJO.pdf"), asi que el refuerzo por nombre de fichero no lo
+        encuentra, y en "sueldo de Dwight" el contrato original lo desplaza
+        del top-k. Se anaden sus fragmentos si (a) contienen algun nombre
+        propio de la pregunta o (b) la pregunta alude a algo subido o nuevo.
+        """
+        try:
+            data = self._collection.get(where={"is_session_upload": True},
+                                        include=["documents", "metadatas"])
+        except Exception as exc:
+            logger.warning("No se pudieron leer los PDFs de sesion: %s", exc)
+            return []
+        docs = data.get("documents") or []
+        if not docs:
+            return []
+        q = self._norm(question)
+        mentions_upload = any(w in q + " " for w in self._SESSION_WORDS)
+        names = {self._norm(n) for n in self._proper_nouns(question)}
+        out = []
+        for meta, doc in zip(data.get("metadatas") or [], docs):
+            text_norm = self._norm(doc or "")
+            if mentions_upload or any(n in text_norm for n in names):
+                out.append((meta or {}, doc))
+        return out[:8]
+
+    @staticmethod
+    def _fit_budget(blocks: list[str]) -> tuple[list[str], int]:
+        """Recorta el contexto para que quepa en la ventana del modelo.
+
+        Ollama trunca en silencio si el prompt supera num_ctx. Estimamos
+        ~3 caracteres por token (estimacion conservadora para espanol) y
+        reservamos la respuesta y la plantilla del prompt. Los bloques estan
+        ordenados de menos a mas relevante: se descartan por el principio.
+        """
+        budget_chars = (config.LLM_CONTEXT_WINDOW - config.LLM_NUM_PREDICT - 1800) * 3
+        out = list(blocks)
+        dropped = 0
+        while out and sum(len(b) + 2 for b in out) > budget_chars:
+            out.pop(0)
+            dropped += 1
+        return out, dropped
+
+    @staticmethod
+    def _unverified_citations(answer: str, ctx_blocks: list[str]) -> list[str]:
+        """Ficheros .pdf citados en la respuesta que NO estan en el contexto enviado."""
+        import re
+        known = set()
+        for b in ctx_blocks:
+            m = re.match(r"\[([^\]]+)\]", b)
+            if m:
+                known.add(m.group(1).replace("\\", "/").rsplit("/", 1)[-1].lower())
+        cited = {c for c in re.findall(r"[\w\-.áéíóúñÁÉÍÓÚÑ]+\.pdf", answer, flags=re.I)}
+        return sorted(c for c in cited if c.lower() not in known)
+
+    @staticmethod
+    def _meta_source(meta: dict, text: str, via: str) -> Source:
+        page = meta.get("page_label") or meta.get("page_number")
+        try:
+            page = int(page) if page is not None else None
+        except (TypeError, ValueError):
+            page = None
+        snippet = text.strip().replace("\n", " ")
+        if len(snippet) > 280:
+            snippet = snippet[:277] + "..."
+        return Source(file=meta.get("relative_path") or meta.get("file_name", "doc"),
+                      page=page, score=None, snippet=snippet, via=via)
+
     # ---- Tecnicas auxiliares ----
     def _rewrite_query(self, question: str, llm: Ollama) -> str:
         prompt = REWRITE_PROMPT.format(query_str=question)
@@ -513,9 +669,14 @@ class RAGEngine:
                 model=chosen_model, top_k=chosen_k,
             )
 
+        # Clave de cache: solo las opciones que elige el usuario. Las tecnicas que
+        # se anaden despues (force_files, cobertura...) no deben formar parte de
+        # la clave, o la consulta guardada nunca volveria a encontrarse.
+        cache_techs = tuple(techs)
+
         # Cache hit?
         if use_cache:
-            hit = self._cache.get(question, chosen_model, chosen_k, tuple(techs))
+            hit = self._cache.get(question, chosen_model, chosen_k, cache_techs)
             if hit is not None:
                 logger.info("Cache HIT")
                 hit.cached = True
@@ -551,7 +712,8 @@ class RAGEngine:
         # inicio (sera lo primero en perderse si hay truncamiento) y lo MAS
         # importante al final, junto a la pregunta. El orden final de
         # ctx_blocks (de cabeza a cola) es:
-        #   [PLANTILLA]  ->  [chunks recuperados, score asc]  ->  [boost por nombre]
+        #   [chunks recuperados, score asc] -> [cobertura por persona] -> [boost por nombre]
+        # y _fit_budget descarta por la cabeza si no cabe en num_ctx.
         seen_keys: set[tuple[str, str]] = set()
 
         # 4a) Chunks recuperados semanticamente, ordenados ASC por score
@@ -570,7 +732,25 @@ class RAGEngine:
         # 4b) BOOST POR NOMBRE PROPIO: chunks de ficheros que coinciden con
         #     un nombre propio de la pregunta. Son los MAS criticos: el usuario
         #     ha mencionado a esa persona explicitamente. Van al final del todo.
+        # 4b-bis) COBERTURA POR PERSONA en enumeraciones ("lista todos los
+        #     empleados con su correo"): el mejor fragmento de cada CV/contrato.
+        extra_sources: list[Source] = []
+        coverage_blocks: list[str] = []
+        if self._needs_person_coverage(question):
+            cov = self._per_person_chunks(search_text)
+            for meta, text in cov:
+                tag = meta.get("relative_path") or meta.get("file_name", "doc")
+                key = (tag, text.strip()[:120])
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                coverage_blocks.append(f"[{tag}]\n{text.strip()}")
+                extra_sources.append(self._meta_source(meta, text, "cobertura"))
+            if coverage_blocks:
+                techs.append(f"cobertura_personas:{len(coverage_blocks)}")
+
         boost_blocks: list[str] = []
+        boost_sources: list[Source] = []
         forced_files = self._files_matching_names(question)
         if forced_files:
             logger.info("Boost por nombre propio: forzando ficheros %s", forced_files)
@@ -584,6 +764,28 @@ class RAGEngine:
                     continue
                 seen_keys.add(key)
                 boost_blocks.append(f"[{tag}]\n{text.strip()}")
+                boost_sources.append(self._meta_source(meta, text, "nombre propio"))
+
+        # 4c) PDFs SUBIDOS en la sesion que mencionan a la persona de la
+        #     pregunta (o si la pregunta habla de algo subido/nuevo). Van al
+        #     final: el usuario los ha subido precisamente para preguntar.
+        session_blocks: list[str] = []
+        session_sources: list[Source] = []
+        for meta, text in self._session_chunks(question):
+            tag = meta.get("relative_path") or meta.get("file_name", "doc")
+            key = (tag, text.strip()[:120])
+            if key in seen_keys:
+                # ya recuperado por similitud: se mueve al final (mas peso)
+                retrieved_blocks = [b for b in retrieved_blocks
+                                    if not (b.startswith(f"[{tag}]\n") and
+                                            b[len(tag) + 3:].startswith(text.strip()[:120]))]
+            seen_keys.add(key)
+            session_blocks.append(
+                f"[{tag}]\n(PDF subido por el usuario en esta sesion; "
+                f"no forma parte de la documentacion oficial)\n{text.strip()}")
+            session_sources.append(self._meta_source(meta, text, "subido en la sesion"))
+        if session_blocks:
+            techs.append(f"pdf_sesion:{len(session_blocks)}")
 
         # Orden final: menos importante -> mas importante.
         # NOTA: anteriormente se inyectaba aqui un bloque [PLANTILLA_COMPLETA]
@@ -592,7 +794,11 @@ class RAGEngine:
         # informacion extraida semanticamente del corpus). La enumeracion
         # completa de empleados sigue disponible de forma EXPLICITA mediante el
         # endpoint /api/organigrama y el boton "Organigrama" de la interfaz.
-        ctx_blocks = retrieved_blocks + boost_blocks
+        ctx_blocks = retrieved_blocks + coverage_blocks + boost_blocks + session_blocks
+        ctx_blocks, dropped = self._fit_budget(ctx_blocks)
+        if dropped:
+            logger.warning("Contexto recortado: %d bloques menos relevantes fuera para no exceder num_ctx", dropped)
+            techs.append(f"contexto_recortado:{dropped}")
         context_str = "\n\n".join(ctx_blocks)
 
         full_prompt = QA_PROMPT_TEMPLATE.format(
@@ -608,7 +814,29 @@ class RAGEngine:
             logger.error("LLM fallo: %s", exc)
             answer = str(exc)
 
-        sources = self._nodes_to_sources(nodes)
+        # Las citas deben corresponder a documentos realmente enviados al LLM.
+        bad = self._unverified_citations(answer, ctx_blocks)
+        if bad:
+            logger.warning("Citas no verificadas en la respuesta: %s", bad)
+            techs.append("cita_no_verificada")
+            answer += ("\n\nAviso: la respuesta cita " + ", ".join(bad) +
+                       ", que no esta entre los documentos consultados. "
+                       "Comprueba el dato en las fuentes listadas.")
+
+        # Fuentes: primero los ficheros pedidos por nombre, luego la busqueda
+        # semantica y por ultimo la cobertura por persona (sin duplicados).
+        # Solo se listan fragmentos que de verdad llegaron al modelo.
+        sent = " ".join(context_str.split())
+        sources: list[Source] = []
+        seen_src: set[tuple[str, int | None, str]] = set()
+        for s in session_sources + boost_sources + self._nodes_to_sources(nodes) + extra_sources:
+            k = (s.file, s.page, s.snippet[:80])
+            probe = " ".join(s.snippet.split())[:60]
+            if probe and probe not in sent:
+                continue
+            if k not in seen_src:
+                seen_src.add(k)
+                sources.append(s)
         resp = RAGResponse(
             answer=answer, sources=sources,
             model=chosen_model, top_k=chosen_k,
@@ -616,7 +844,7 @@ class RAGEngine:
             cached=False,
         )
         if use_cache:
-            self._cache.put(question, chosen_model, chosen_k, tuple(techs), resp)
+            self._cache.put(question, chosen_model, chosen_k, cache_techs, resp)
         return resp
 
     def summarize_document(
@@ -627,9 +855,12 @@ class RAGEngine:
         llm = self._get_llm(chosen_model)
 
         # Buscar todos los chunks de ese fichero
+        # La ruta puede llegar con "/" y estar guardada con "\\" (Windows) o al reves.
+        variants = sorted({relative_path, relative_path.replace("\\", "/"),
+                           relative_path.replace("/", "\\")})
         data = self._collection.get(
             include=["documents", "metadatas"],
-            where={"relative_path": relative_path},
+            where={"relative_path": {"$in": variants}},
         )
         docs = data.get("documents") or []
         if not docs:
@@ -717,6 +948,9 @@ class RAGEngine:
                 },
             ))
 
+        from .ingest import prepare_for_embedding
+        for d in docs:
+            prepare_for_embedding(d)   # misma vectorizacion que el corpus
         splitter = SentenceSplitter(
             chunk_size=config.CHUNK_SIZE, chunk_overlap=config.CHUNK_OVERLAP,
         )

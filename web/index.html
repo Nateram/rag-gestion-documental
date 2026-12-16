@@ -504,7 +504,8 @@ function addMessage(role,text,sources=null,isTyping=false,meta=null,techs=null,c
       a.addEventListener('click',e=>{e.preventDefault();openPdf(s.file);});
       const page=s.page?' - p. '+s.page:'';
       const score=(s.score!=null)?' - score '+s.score:'';
-      const m=document.createElement('span');m.className='src-page';m.textContent=page+score;
+      const via=s.via?' - añadido por '+s.via:'';
+      const m=document.createElement('span');m.className='src-page';m.textContent=page+score+via;
       li.appendChild(a);li.appendChild(m);
       if(s.snippet){const sn=document.createElement('span');sn.className='src-snippet';sn.textContent='"'+s.snippet+'"';li.appendChild(sn);}
       ol.appendChild(li);

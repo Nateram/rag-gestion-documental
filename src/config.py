@@ -50,6 +50,14 @@ LLM_NUM_PREDICT: int = int(os.getenv("LLM_NUM_PREDICT", "2048"))
 
 # --- Embeddings ---
 EMBED_MODEL: str = os.getenv("EMBED_MODEL", "nomic-embed-text")
+# Metadatos que SI se incluyen en el texto que se vectoriza. Por defecto
+# LlamaIndex anadia la ruta absoluta, la pagina y la categoria, y ese ruido
+# degradaba la recuperacion (medido: 7/10 aciertos en top-10 frente a 10/10
+# vectorizando solo nombre de fichero + texto).
+EMBED_METADATA_KEYS: tuple[str, ...] = ("file_name",)
+# Version del esquema de vectorizacion. Si cambia, el indice existente queda
+# obsoleto y el lanzador lo reconstruye entero.
+EMBED_SCHEME: str = f"v2:{EMBED_MODEL}:" + ",".join(EMBED_METADATA_KEYS)
 
 # --- Recuperación ---
 TOP_K: int = int(os.getenv("TOP_K", "10"))
